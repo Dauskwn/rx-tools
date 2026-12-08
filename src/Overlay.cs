@@ -460,6 +460,25 @@ public class TimerChainPreset
         return n;
     }
 
+    static List<TimerChainNode> CreateDefaultAnnotatedNodes()
+    {
+        var nodes = new List<TimerChainNode>();
+        nodes.Add(MakeNode(0, 930, 0, 5, -1, 0, "15:00 轻收开门"));
+        nodes.Add(MakeNode(0, 880, 0, 5, -1, 0, "14:30到13:30间 刷支援"));
+        nodes.Add(MakeNode(0, 690, 0, 5, -1, 0, "11:00左右 刷支援"));
+        nodes.Add(MakeNode(0, 690, 0, 5, -1, 0, "11:20 事件②"));
+        nodes.Add(MakeNode(0, 665, 0, 5, -1, 0, "轻收即将放毒倒计时"));
+        nodes.Add(MakeNode(1, 630, 595, 5, -1, 1, ""));
+        nodes.Add(MakeNode(0, 500, 0, 5, -1, 0, "7:50 事件③"));
+        nodes.Add(MakeNode(0, 470, 0, 5, -1, 0, "7:15左右 刷支援"));
+        nodes.Add(MakeNode(0, 210, 0, 5, -1, 0, "3:10 紧急疏散"));
+        nodes.Add(MakeNode(1, 190, 120, 5, 5, 1, ""));
+        nodes.Add(MakeNode(0, 150, 0, 5, -1, 0, "2:00 核弹激活倒计时"));
+        nodes.Add(MakeNode(1, 120, 0, 5, 5, 2, ""));
+        nodes.Add(MakeNode(1, 20, 0, 5, 5, 3, ""));
+        return nodes;
+    }
+
     public static List<TimerChainPreset> CreateDefaultPresets()
     {
         var list = new List<TimerChainPreset>();
@@ -472,23 +491,49 @@ public class TimerChainPreset
         var pAnnot = new TimerChainPreset();
         pAnnot.Name = "标准对局(带标注)";
         pAnnot.TotalSec = 1080;
-        pAnnot.Nodes.Add(MakeNode(0, 1050, 0, 5, -1, 0, "17:00 事件①"));
-        pAnnot.Nodes.Add(MakeNode(0, 930, 0, 5, -1, 0, "15:00 轻收开门"));
-        pAnnot.Nodes.Add(MakeNode(0, 880, 0, 5, -1, 0, "14:30到13:30间 刷支援"));
-        pAnnot.Nodes.Add(MakeNode(0, 690, 0, 5, -1, 0, "11:00左右 刷支援"));
-        pAnnot.Nodes.Add(MakeNode(0, 690, 0, 5, -1, 0, "11:20 事件②"));
-        pAnnot.Nodes.Add(MakeNode(0, 665, 0, 5, -1, 0, "轻收即将放毒倒计时"));
-        pAnnot.Nodes.Add(MakeNode(1, 630, 595, 5, -1, 1, ""));
-        pAnnot.Nodes.Add(MakeNode(0, 500, 0, 5, -1, 0, "7:50 事件③"));
-        pAnnot.Nodes.Add(MakeNode(0, 470, 0, 5, -1, 0, "7:15左右 刷支援"));
-        pAnnot.Nodes.Add(MakeNode(0, 210, 0, 5, -1, 0, "3:10 紧急疏散"));
-        pAnnot.Nodes.Add(MakeNode(1, 190, 120, 5, 5, 1, ""));
-        pAnnot.Nodes.Add(MakeNode(0, 150, 0, 5, -1, 0, "2:00 核弹激活倒计时"));
-        pAnnot.Nodes.Add(MakeNode(1, 120, 0, 5, 5, 2, ""));
-        pAnnot.Nodes.Add(MakeNode(1, 20, 0, 5, 5, 3, ""));
+        pAnnot.Nodes.AddRange(CreateDefaultAnnotatedNodes());
         list.Add(pAnnot);
 
         return list;
+    }
+
+    static string CanonicalSortedNodes(List<TimerChainNode> nodes)
+    {
+        if (nodes == null || nodes.Count == 0) return "";
+        var copy = new List<TimerChainNode>(nodes.Count);
+        for (int i = 0; i < nodes.Count; i++) copy.Add(nodes[i]);
+        copy.Sort(TimerChainNode.CompareNodes);
+        return SerializeNodes(copy);
+    }
+
+    public static bool MigrateLegacyDefaultAnnotatedPreset(List<TimerChainPreset> presets, List<TimerChainNode> customNodes)
+    {
+        var legacyNodes = new List<TimerChainNode>();
+        legacyNodes.Add(MakeNode(0, 1050, 0, 5, -1, 0, "17:00 事件①"));
+        legacyNodes.AddRange(CreateDefaultAnnotatedNodes());
+        string legacyKey = CanonicalSortedNodes(legacyNodes);
+
+        bool changed = false;
+        if (presets != null)
+        {
+            for (int i = 0; i < presets.Count; i++)
+            {
+                TimerChainPreset p = presets[i];
+                if (p == null || p.Name != "标准对局(带标注)" || p.TotalSec != 1080) continue;
+                if (p.Nodes != null && p.Nodes.Count == 14 && CanonicalSortedNodes(p.Nodes) == legacyKey)
+                {
+                    p.Nodes = CreateDefaultAnnotatedNodes();
+                    changed = true;
+                }
+            }
+        }
+        if (customNodes != null && customNodes.Count == 14 && CanonicalSortedNodes(customNodes) == legacyKey)
+        {
+            customNodes.Clear();
+            customNodes.AddRange(CreateDefaultAnnotatedNodes());
+            changed = true;
+        }
+        return changed;
     }
 
     public static void EvaluateTimeline(List<TimerChainNode> nodes, int remSec, int defaultColorIdx,

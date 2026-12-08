@@ -34,6 +34,10 @@ $args0 = @(
 )
 if (Test-Path $icon) { $args0 += "/win32icon:$icon" }
 
+# 自定义页内置静态图样例（约 23 KB）
+$imgSampleStatic = Join-Path $root "img\sample_qucusi.jpg"
+if (Test-Path $imgSampleStatic) { $args0 += "/resource:$imgSampleStatic,sample_qucusi.jpg" }
+
 # Windows OCR（零体积原生系统 API，无额外第三方依赖）
 $winmd = "C:\Windows\System32\WinMetadata"
 $wrGac = "C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Runtime.WindowsRuntime\v4.0_4.0.0.0__b77a5c561934e089\System.Runtime.WindowsRuntime.dll"

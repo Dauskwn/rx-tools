@@ -157,7 +157,11 @@ public partial class MainForm
     void ToggleHotkeys()
     {
         hotkeysOff = !hotkeysOff;
-        if (hotkeysOff) ReleaseHotkeys();
+        if (hotkeysOff)
+        {
+            ReleaseAllActiveMacros("hotkeys-off");
+            ReleaseHotkeys();
+        }
         else ApplyHotkeys();
         UpdateHotkeyToggleButton();
         SaveSettings();

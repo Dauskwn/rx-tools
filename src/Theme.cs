@@ -111,7 +111,8 @@ public enum NavIconKind
     Search,
     SidebarToggle,
     Theme,
-    Settings
+    Settings,
+    Keyboard
 }
 
 /// <summary>
@@ -321,6 +322,24 @@ public static class UiIcons
                         float c = (float)Math.Cos(a), s = (float)Math.Sin(a);
                         g.DrawLine(pen, cx + c * r * 0.65f, cy + s * r * 0.65f, cx + c * r * 0.94f, cy + s * r * 0.94f);
                     }
+                    break;
+                }
+                case NavIconKind.Keyboard:
+                {
+                    float kw = r * 1.95f, kh = r * 1.32f;
+                    var kb = new Rectangle((int)Math.Round(cx - kw * 0.5f), (int)Math.Round(cy - kh * 0.5f),
+                        (int)Math.Round(kw), (int)Math.Round(kh));
+                    Native.DrawRoundedRect(g, pen, kb, 2);
+                    float y1 = cy - kh * 0.18f;
+                    float y2 = cy + kh * 0.08f;
+                    float y3 = cy + kh * 0.34f;
+                    for (int col = 0; col < 4; col++)
+                    {
+                        float kx = cx - kw * 0.34f + col * (kw * 0.22f);
+                        g.DrawLine(pen, kx - 1f, y1, kx + 1f, y1);
+                        g.DrawLine(pen, kx - 1f, y2, kx + 1f, y2);
+                    }
+                    g.DrawLine(pen, cx - kw * 0.24f, y3, cx + kw * 0.24f, y3);
                     break;
                 }
             }

@@ -321,6 +321,38 @@ public static class Native
 
     public static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
+    static bool IsExtendedVk(int vk)
+    {
+        return (vk >= 0x21 && vk <= 0x28)
+            || vk == 0x2D || vk == 0x2E
+            || vk == 0x5B || vk == 0x5C || vk == 0x5D
+            || vk == 0x6F || vk == 0xA3 || vk == 0xA5;
+    }
+
+    public static void KeyDown(int vk)
+    {
+        if (vk <= 0 || vk > 255) return;
+        byte sc = (byte)(MapVirtualKeyW((uint)vk, 0) & 0xFF);
+        uint flags = IsExtendedVk(vk) ? 0x0001u : 0u;
+        keybd_event((byte)vk, sc, flags, UIntPtr.Zero);
+    }
+
+    public static void KeyUp(int vk)
+    {
+        if (vk <= 0 || vk > 255) return;
+        byte sc = (byte)(MapVirtualKeyW((uint)vk, 0) & 0xFF);
+        uint flags = 0x0002u | (IsExtendedVk(vk) ? 0x0001u : 0u);
+        keybd_event((byte)vk, sc, flags, UIntPtr.Zero);
+    }
+
+    public static void TapKeyCombo(int[] vks)
+    {
+        if (vks == null || vks.Length == 0) return;
+        for (int i = 0; i < vks.Length; i++) KeyDown(vks[i]);
+        Sleep(25);
+        for (int i = vks.Length - 1; i >= 0; i--) KeyUp(vks[i]);
+    }
+
     public static void PressEnter()
     {
         byte sc = (byte)(MapVirtualKeyW(0x0D, 0) & 0xFF);

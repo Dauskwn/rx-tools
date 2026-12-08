@@ -257,7 +257,7 @@ public partial class MainForm
 
         Panel cardLogHost = cardUpdHost;
         int logBtnY = 78;
-        string openDirTip = "打开存放配置、收藏与自定义文案的文件夹";
+        string openDirTip = "打开存放配置、收藏与自定义复制的文件夹";
 
         btnSettingsViewLog = new Button();
         btnSettingsViewLog.Text = "查看日志";

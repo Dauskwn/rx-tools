@@ -234,14 +234,30 @@ public partial class MainForm
                 dePresets.Count == 2
                 && dePresets[0].Name == "标准对局" && dePresets[0].TotalSec == 1080 && dePresets[0].Nodes.Count == 0
                 && dePresets[1].Name == "标准对局(带标注)" && dePresets[1].TotalSec == 1080
-                && dePresets[1].Nodes.Count == 14 && dePresets[1].Nodes[1].LabelText == "15:00 轻收开门", "");
+                && dePresets[1].Nodes.Count == 13 && dePresets[1].Nodes[0].LabelText == "15:00 轻收开门", "");
 
             var nStd = dePresets[1].Nodes;
             int tc; int tf; string tl;
-            TimerChainPreset.EvaluateTimeline(nStd, 1050, 0, out tc, out tf, out tl);
-            chk("时间链 17:30 事件①标注", tc == 0 && tf == 0 && tl == "17:00 事件①", "");
-            TimerChainPreset.EvaluateTimeline(nStd, 1040, 0, out tc, out tf, out tl);
-            chk("时间链 17:20 恢复常态", tc == 0 && tf == 0 && tl == "", "");
+            TimerChainPreset.EvaluateTimeline(nStd, 930, 0, out tc, out tf, out tl);
+            chk("时间链 15:30 轻收开门标注", tc == 0 && tf == 0 && tl == "15:00 轻收开门", "");
+            TimerChainPreset.EvaluateTimeline(nStd, 920, 0, out tc, out tf, out tl);
+            chk("时间链 15:20 恢复常态", tc == 0 && tf == 0 && tl == "", "");
+
+            // 旧版默认带标注预设（含 17:00 事件①）自动迁移；玩家自行改过的保留不覆盖
+            var legPresets = TimerChainPreset.CreateDefaultPresets();
+            legPresets[1].Nodes.Insert(0, TimerChainPreset.MakeNode(0, 1050, 0, 5, -1, 0, "17:00 事件①"));
+            var legCustom = new List<TimerChainNode>();
+            for (int li = 0; li < legPresets[1].Nodes.Count; li++) legCustom.Add(legPresets[1].Nodes[li].Clone());
+            bool migOk1 = TimerChainPreset.MigrateLegacyDefaultAnnotatedPreset(legPresets, legCustom);
+
+            var editedPresets = TimerChainPreset.CreateDefaultPresets();
+            editedPresets[1].Nodes.Insert(0, TimerChainPreset.MakeNode(0, 1050, 0, 5, -1, 0, "17:00 事件①"));
+            editedPresets[1].Nodes[1].LabelText = "玩家自定义备注";
+            bool migOk2 = TimerChainPreset.MigrateLegacyDefaultAnnotatedPreset(editedPresets, null);
+            chk("倒计时旧版默认带标注预设自动迁移（未改动自动删事件①，用户改过则保留）",
+                migOk1 && legPresets[1].Nodes.Count == 13 && legPresets[1].Nodes[0].LabelText == "15:00 轻收开门"
+                && legCustom.Count == 13 && legCustom[0].LabelText == "15:00 轻收开门"
+                && !migOk2 && editedPresets[1].Nodes.Count == 14 && editedPresets[1].Nodes[1].LabelText == "玩家自定义备注", "");
             TimerChainPreset.EvaluateTimeline(nStd, 620, 0, out tc, out tf, out tl);
             chk("时间链 10:20 低频闪烁", tc == 0 && tf == 1 && tl == "", "");
             TimerChainPreset.EvaluateTimeline(nStd, 150, 0, out tc, out tf, out tl);
@@ -295,7 +311,7 @@ public partial class MainForm
             bool sawWarnLine;
             string strippedWarn = StripWarnChangelogLine("!!【重要提醒】测试", out sawWarnLine);
             chk("公开版更新日志、无管理后缀与独立更新源配置检查",
-                CHANGELOG.Length == 6
+                CHANGELOG.Length >= 7
                 && CHANGELOG[0].StartsWith(APP_VERSION_NUM + "|", StringComparison.Ordinal)
                 && APP_EDITION_SUFFIX == ""
                 && UPDATE_URL_DEFAULT == "https://rx-tools.pages.dev/version.json"
@@ -305,12 +321,12 @@ public partial class MainForm
 
 
             // ---- V1.9.0 HUD 渲染与下一事件预告 ----
-            var next1 = TimerChainPreset.FindNextUpcomingNode(nStd, 1060);
-            var next2 = TimerChainPreset.FindNextUpcomingNode(nStd, 960);
+            var next1 = TimerChainPreset.FindNextUpcomingNode(nStd, 960);
+            var next2 = TimerChainPreset.FindNextUpcomingNode(nStd, 920);
             var nextNone = TimerChainPreset.FindNextUpcomingNode(nStd, 10);
             chk("倒计时下一事件预告 FindNextUpcomingNode",
-                next1 != null && next1.LabelText == "17:00 事件①"
-                && next2 != null && next2.LabelText == "15:00 轻收开门"
+                next1 != null && next1.LabelText == "15:00 轻收开门"
+                && next2 != null && next2.LabelText == "14:30到13:30间 刷支援"
                 && nextNone == null, "");
 
             string pngPath = Path.Combine(tmpDir, "alpha_cross.png");
@@ -393,6 +409,269 @@ public partial class MainForm
                 && mergedSrv[0] == "10.0.0.1:27015|我的自建备注|旧真实服名"
                 && mergedSrv[1] == "10.0.0.9:27015"
                 && mergedSrv[2] == "play.example.com:27016|域名 含竖线", "");
+
+            // ---- 10. 自定义按键（按键宏）----
+            var defMacros = KeyMacroItem.CreateDefaultMacros();
+            string serMacros = KeyMacroItem.SerializeList(defMacros);
+            var roundMacros = KeyMacroItem.DeserializeList(serMacros);
+            var customMacro = new KeyMacroItem();
+            customMacro.Name = "测试;含|特殊,字符%";
+            customMacro.Enabled = false;
+            customMacro.TriggerVk = 0x74; // F5
+            customMacro.TriggerMod = 0x0002; // Ctrl
+            customMacro.Mode = KeyMacroItem.ModeToggleRepeat;
+            customMacro.TargetVks.Add(0x10); // 通用 Shift -> 应规范为 LShift (0xA0)
+            customMacro.TargetVks.Add(0x57); // W
+            customMacro.TargetVks.Add(0x20); // Space
+            customMacro.IntervalMs = 250;
+            customMacro.StopOnOpposite = false;
+            var customList = new List<KeyMacroItem>();
+            customList.Add(customMacro);
+            var roundCustom = KeyMacroItem.DeserializeList(KeyMacroItem.SerializeList(customList));
+            chk("自定义按键默认预设与序列化往返（含特殊字符与修饰键规范化）",
+                defMacros.Count >= 1
+                && defMacros[0].Name == "自动奔跑"
+                && defMacros[0].TriggerVk == 0xBB
+                && defMacros[0].ContainsTargetVk(0x57)
+                && defMacros[0].ContainsTargetVk(0xA0)
+                && roundMacros.Count == defMacros.Count
+                && roundMacros[0].Name == defMacros[0].Name
+                && roundCustom.Count == 1
+                && roundCustom[0].Name == customMacro.Name
+                && !roundCustom[0].Enabled
+                && roundCustom[0].TriggerVk == 0x74
+                && roundCustom[0].TriggerMod == 0x0002
+                && roundCustom[0].Mode == KeyMacroItem.ModeToggleRepeat
+                && roundCustom[0].TargetVks.Count == 3
+                && roundCustom[0].TargetVks[0] == 0xA0
+                && roundCustom[0].IntervalMs == 250
+                && !roundCustom[0].StopOnOpposite, "");
+
+            chk("自定义按键触发匹配（含自身按住 Shift 时仍可按 = 关闭与防误触）",
+                KeyMacroItem.MatchesTrigger(0xBB, 0, true, false, false, false, false, false, false)
+                && KeyMacroItem.MatchesTrigger(0xBB, 0, true, false, false, true, false, false, true)
+                && !KeyMacroItem.MatchesTrigger(0xBB, 0, true, false, false, true, false, false, false)
+                && !KeyMacroItem.MatchesTrigger(0xBB, 0, true, true, false, true, false, false, true)
+                && KeyMacroItem.MatchesTrigger(0x52, 0x0002, true, true, false, false, false, false, false)
+                && KeyMacroItem.FormatTrigger(0xBB, 0) == "="
+                && KeyMacroItem.FormatTrigger(0x52, 0x0006) == "Ctrl+Shift+R"
+                && KeyMacroItem.FormatCombo(defMacros[0].TargetVks) == "W + Shift", "");
+
+            // ---- 11. 自定义文案卡片左右键分离 & Toast 无焦点策略 ----
+            int cardClicks = 0, cardRightClicks = 0;
+            bool toastNoAct = false;
+            using (var card = new CustomPhraseCard())
+            {
+                card.Size = new Size(200, 80);
+                card.Click += delegate { cardClicks++; };
+                card.CardRightClick += delegate { cardRightClicks++; };
+                MethodInfo mDown = typeof(CustomPhraseCard).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo mUp = typeof(CustomPhraseCard).GetMethod("OnMouseUp", BindingFlags.Instance | BindingFlags.NonPublic);
+                var rightEv = new MouseEventArgs(MouseButtons.Right, 1, 40, 40, 0);
+                var leftEvIn = new MouseEventArgs(MouseButtons.Left, 1, 40, 40, 0);
+                var leftEvOut = new MouseEventArgs(MouseButtons.Left, 1, 250, 40, 0);
+
+                // 右键点击仅触发菜单事件，不误触发左键复制
+                mDown.Invoke(card, new object[] { rightEv });
+                mUp.Invoke(card, new object[] { rightEv });
+                bool rightOnly = (cardClicks == 0 && cardRightClicks == 1);
+
+                // 左键卡片外松开不触发复制
+                mDown.Invoke(card, new object[] { leftEvIn });
+                mUp.Invoke(card, new object[] { leftEvOut });
+                bool outsideIgnored = (cardClicks == 0 && cardRightClicks == 1);
+
+                // 左键卡片内按下并抬起触发一次复制
+                mDown.Invoke(card, new object[] { leftEvIn });
+                mUp.Invoke(card, new object[] { leftEvIn });
+                bool leftWorks = (cardClicks == 1 && cardRightClicks == 1);
+
+                using (var t = new Toast())
+                {
+                    PropertyInfo pSwa = typeof(Toast).GetProperty("ShowWithoutActivation", BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (pSwa != null) toastNoAct = (bool)pSwa.GetValue(t, null);
+                }
+                chk("自定义文案卡片右键不误触发复制且 Toast 启用无焦点显隐",
+                    rightOnly && outsideIgnored && leftWorks && toastNoAct,
+                    string.Format("right={0} out={1} left={2} noAct={3}", rightOnly, outsideIgnored, leftWorks, toastNoAct));
+            }
+
+            // ---- 12. 自定义文案图片 / GIF 协议与兼容截断解析 ----
+            int pk0, pk1, pk2, pk3;
+            string ps0, ps1, ps2, ps3;
+            bool is0 = ParseCustomBody("普通广播内容", out pk0, out ps0);
+            string locGif = BuildLocalImageBody("custom-images\\demo.gif");
+            bool is1 = ParseCustomBody(locGif, out pk1, out ps1);
+            string urlClean = BuildUrlImageBody("https://example.com/a.gif?v=1");
+            bool is2 = ParseCustomBody(urlClean, out pk2, out ps2);
+            bool is3 = ParseCustomBody(CUSTOM_IMG_URL_PREFIX + "https://example.com/b.png\n旧配文", out pk3, out ps3);
+            chk("自定义图片/GIF编码解析、GIF后缀识别与旧行兼容截断",
+                !is0 && pk0 == 0 && ps0 == ""
+                && is1 && pk1 == 1 && ps1 == "custom-images\\demo.gif" && IsGifSource(ps1)
+                && is2 && pk2 == 2 && ps2 == "https://example.com/a.gif?v=1" && IsGifSource(ps2)
+                && is3 && pk3 == 2 && ps3 == "https://example.com/b.png" && !IsGifSource(ps3), "");
+
+            // ---- 13. PICUI 图床响应解析与图片格式识别 ----
+            string picErrOk;
+            string picOkJson = "{\"status\":true,\"message\":\"\\u4e0a\\u4f20\\u6210\\u529f\",\"data\":{\"links\":{\"url\":\"https:\\/\\/picui.ogmua.cn\\/s1\\/demo.gif\"}}}";
+            string picOkUrl = ParsePicuiUploadUrl(picOkJson, out picErrOk);
+
+            string picErrFail;
+            string picFailJson = "{\"status\":false,\"message\":\"上传频率过快\"}";
+            string picFailUrl = ParsePicuiUploadUrl(picFailJson, out picErrFail);
+
+            string picErrBad;
+            string picBadUrl = ParsePicuiUploadUrl("not json", out picErrBad);
+
+            string safeGif, safePng, safeJpg, safeWebp;
+            string mimeGif = GuessImageMimeAndExt("a.dat", new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61 }, out safeGif);
+            string mimePng = GuessImageMimeAndExt("b.dat", new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A }, out safePng);
+            string mimeJpg = GuessImageMimeAndExt("c.dat", new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }, out safeJpg);
+            string mimeWebp = GuessImageMimeAndExt("test.webp", new byte[0], out safeWebp);
+
+            chk("PICUI 图床响应解析与图片字节头 MIME 识别",
+                picOkUrl == "https://picui.ogmua.cn/s1/demo.gif" && picErrOk == ""
+                && picFailUrl == "" && picErrFail.IndexOf("上传频率过快") >= 0
+                && picBadUrl == "" && picErrBad.Length > 0
+                && mimeGif == "image/gif" && safeGif == "upload.gif"
+                && mimePng == "image/png" && safePng == "upload.png"
+                && mimeJpg == "image/jpeg" && safeJpg == "upload.jpg"
+                && mimeWebp == "image/webp" && safeWebp == "upload.webp",
+                string.Format("ok={0} errFail={1} mime={2},{3},{4},{5}", picOkUrl, picErrFail, mimeGif, mimePng, mimeJpg, mimeWebp));
+
+            // ---- 14. CF R2 图床响应解析与 2MB/10MB 分流阈值常量 ----
+            long cfUsed1, cfQuota1, cfUsed2, cfQuota2, cfUsed3, cfQuota3, cfUsed4, cfQuota4;
+            bool cfDedup1, cfDedup2, cfDedup3, cfDedup4;
+            string cfErr1, cfErr2, cfErr3, cfErr4;
+
+            string cfUrl1 = ParseCfImageUploadResult(
+                "{\"ok\":true,\"url\":\"https://rx-tools.pages.dev/img/c0a3361240cd8b4baa163ae6.gif\",\"dedup\":false,\"size\":20949,\"ipUsedBytes\":20949,\"ipQuotaBytes\":104857600}",
+                out cfUsed1, out cfQuota1, out cfDedup1, out cfErr1);
+            string cfUrl2 = ParseCfImageUploadResult(
+                "{\"ok\":true,\"url\":\"https:\\/\\/rx-tools.pages.dev\\/img\\/a1.gif\",\"dedup\":true,\"ipUsedBytes\":5242880,\"ipQuotaBytes\":104857600}",
+                out cfUsed2, out cfQuota2, out cfDedup2, out cfErr2);
+            string cfUrl3 = ParseCfImageUploadResult(
+                "{\"ok\":false,\"error\":\"当前 IP 存储配额已满（上限 100 MB）\"}",
+                out cfUsed3, out cfQuota3, out cfDedup3, out cfErr3);
+            string cfUrl4 = ParseCfImageUploadResult("bad json", out cfUsed4, out cfQuota4, out cfDedup4, out cfErr4);
+
+            chk("CF R2 图床响应解析与 2MB/10MB 分流阈值常量检查",
+                PICUI_GUEST_MAX_BYTES == 2 * 1024 * 1024
+                && CF_IMG_MAX_BYTES == 10 * 1024 * 1024
+                && cfUrl1 == "https://rx-tools.pages.dev/img/c0a3361240cd8b4baa163ae6.gif" && !cfDedup1 && cfUsed1 == 20949 && cfQuota1 == 104857600 && cfErr1 == ""
+                && cfUrl2 == "https://rx-tools.pages.dev/img/a1.gif" && cfDedup2 && cfUsed2 == 5242880 && cfErr2 == ""
+                && cfUrl3 == "" && cfErr3.IndexOf("上限 100 MB") >= 0
+                && cfUrl4 == "" && cfErr4.Length > 0,
+                string.Format("u1={0} u2={1} e3={2}", cfUrl1, cfUrl2, cfErr3));
+
+            // ---- 15. 图片字节头 GIF 判定、智能存储推荐与短域名提取 ----
+            bool gif89 = IsGifBytes(new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61 });
+            bool gif87 = IsGifBytes(new byte[] { 0x47, 0x49, 0x46, 0x38, 0x37, 0x61 });
+            bool gifPng = IsGifBytes(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A });
+            bool gifEmpty = IsGifBytes(new byte[0]);
+            int recStatic = RecommendImageStorageKind(false);
+            int recGif = RecommendImageStorageKind(true);
+            string hostShort = ExtractUrlHostShort("https://rx-tools.pages.dev/img/a.gif");
+
+            chk("图片 GIF 字节头判定、智能存储推荐与短域名提取",
+                gif89 && gif87 && !gifPng && !gifEmpty
+                && recStatic == 1 && recGif == 2
+                && hostShort == "rx-tools.pages.dev",
+                string.Format("rec={0},{1} host={2}", recStatic, recGif, hostShort));
+
+            // ---- 16. CF R2 删除凭证编码提取与删除接口响应解析 ----
+            string tokUrl = BuildUrlImageBody("https://rx-tools.pages.dev/img/abc123.gif", "ee0c626b21d9633e9816228eaabb877e");
+            int tkKind;
+            string tkUrlParsed;
+            bool tkIsImg = ParseCustomBody(tokUrl, out tkKind, out tkUrlParsed);
+            string tkVal = ExtractCustomDeleteToken(tokUrl);
+            string tkEmptyVal = ExtractCustomDeleteToken(BuildUrlImageBody("https://picui.ogmua.cn/s1/a.gif"));
+            string tkPlainVal = ExtractCustomDeleteToken("普通文本");
+
+            string upTok;
+            long upUsed, upQuota;
+            bool upDedup;
+            string upErr;
+            string upParsedUrl = ParseCfImageUploadResult(
+                "{\"ok\":true,\"url\":\"https://rx-tools.pages.dev/img/abc123.gif\",\"dedup\":false,\"delToken\":\"ee0c626b21d9633e9816228eaabb877e\",\"ipUsedBytes\":5000,\"ipQuotaBytes\":104857600}",
+                out upTok, out upUsed, out upQuota, out upDedup, out upErr);
+
+            long delRef1, delUsed1, delQuota1, delRef2, delUsed2, delQuota2, delRef3, delUsed3, delQuota3;
+            bool delAlr1, delAlr2, delAlr3;
+            string delErr1, delErr2, delErr3;
+            bool delOk1 = ParseCfImageDeleteResult(
+                "{\"ok\":true,\"deleted\":true,\"refundedBytes\":20972,\"ipUsedBytes\":20949,\"ipQuotaBytes\":104857600}",
+                out delRef1, out delUsed1, out delQuota1, out delAlr1, out delErr1);
+            bool delOk2 = ParseCfImageDeleteResult(
+                "{\"ok\":true,\"alreadyDeleted\":true,\"refundedBytes\":0}",
+                out delRef2, out delUsed2, out delQuota2, out delAlr2, out delErr2);
+            bool delOk3 = ParseCfImageDeleteResult(
+                "{\"ok\":false,\"error\":\"删除凭证无效，无权销毁该云端图片\"}",
+                out delRef3, out delUsed3, out delQuota3, out delAlr3, out delErr3);
+
+            chk("CF R2 删除凭证编码提取与删除接口响应解析",
+                tkIsImg && tkKind == 2 && tkUrlParsed == "https://rx-tools.pages.dev/img/abc123.gif"
+                && tkVal == "ee0c626b21d9633e9816228eaabb877e"
+                && tkEmptyVal == "" && tkPlainVal == ""
+                && upParsedUrl == "https://rx-tools.pages.dev/img/abc123.gif" && upTok == "ee0c626b21d9633e9816228eaabb877e"
+                && delOk1 && !delAlr1 && delRef1 == 20972 && delUsed1 == 20949 && delQuota1 == 104857600 && delErr1 == ""
+                && delOk2 && delAlr2 && delRef2 == 0 && delErr2 == ""
+                && !delOk3 && delErr3.IndexOf("凭证无效") >= 0,
+                string.Format("tk={0} upTok={1} del1={2} del3={3}", tkVal, upTok, delOk1, delErr3));
+
+            // ---- 17. 内置样例图片资源解包与一次性注入（防重复、保留已有项、无 delToken） ----
+            byte[] resBytes = null;
+            using (var rs = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(BUILTIN_SAMPLE_STATIC_RES))
+            {
+                if (rs != null)
+                {
+                    using (var rms = new MemoryStream())
+                    {
+                        rs.CopyTo(rms);
+                        resBytes = rms.ToArray();
+                    }
+                }
+            }
+            bool resJpegOk = resBytes != null && resBytes.Length > 10000
+                && resBytes[0] == 0xFF && resBytes[1] == 0xD8 && resBytes[2] == 0xFF;
+
+            string sampleDir = Path.Combine(tmpDir, "builtin_samples");
+            Directory.CreateDirectory(sampleDir);
+            string[] sampleTitles = new string[] { "已有文本" };
+            string[] sampleTexts = new string[] { "hello" };
+            bool ready1, ready2;
+            bool added1 = MergeBuiltinImageSamples(ref sampleTitles, ref sampleTexts, sampleDir, out ready1);
+
+            int gKind = 0, sKind = 0;
+            string gSrc = "", sSrc = "";
+            bool gIsImg = sampleTexts.Length >= 2 && ParseCustomBody(sampleTexts[1], out gKind, out gSrc);
+            bool sIsImg = sampleTexts.Length >= 3 && ParseCustomBody(sampleTexts[2], out sKind, out sSrc);
+            string extractedPath = Path.Combine(sampleDir, BUILTIN_SAMPLE_STATIC_REL);
+            byte[] extractedBytes = File.Exists(extractedPath) ? File.ReadAllBytes(extractedPath) : null;
+            bool extractedOk = extractedBytes != null && resBytes != null && extractedBytes.Length == resBytes.Length
+                && extractedBytes[0] == 0xFF && extractedBytes[1] == 0xD8 && extractedBytes[2] == 0xFF;
+
+            bool added2 = MergeBuiltinImageSamples(ref sampleTitles, ref sampleTexts, sampleDir, out ready2);
+
+            string sampleDirDev = Path.Combine(tmpDir, "builtin_samples_dev");
+            Directory.CreateDirectory(sampleDirDev);
+            string[] devTitles = new string[] { BUILTIN_SAMPLE_GIF_TITLE, BUILTIN_SAMPLE_STATIC_TITLE };
+            string[] devTexts = new string[] { BuildUrlImageBody(BUILTIN_SAMPLE_GIF_URL), BuildLocalImageBody(@"custom-images\img_20261208121805_f91c86.jpg") };
+            bool readyDev;
+            bool addedDev = MergeBuiltinImageSamples(ref devTitles, ref devTexts, sampleDirDev, out readyDev);
+
+            chk("内置样例图片资源解包与一次性注入去重",
+                resJpegOk
+                && added1 && ready1 && sampleTitles.Length == 3 && sampleTexts.Length == 3
+                && sampleTitles[0] == "已有文本" && sampleTexts[0] == "hello"
+                && sampleTitles[1] == BUILTIN_SAMPLE_GIF_TITLE && gIsImg && gKind == 2 && gSrc == BUILTIN_SAMPLE_GIF_URL
+                && ExtractCustomDeleteToken(sampleTexts[1]) == ""
+                && sampleTitles[2] == BUILTIN_SAMPLE_STATIC_TITLE && sIsImg && sKind == 1 && sSrc == BUILTIN_SAMPLE_STATIC_REL
+                && extractedOk
+                && !added2 && ready2 && sampleTitles.Length == 3
+                && !addedDev && readyDev && devTitles.Length == 2,
+                string.Format("res={0} len={1} added1={2} added2={3} addedDev={4}",
+                    resJpegOk, sampleTitles.Length, added1, added2, addedDev));
 
             try { Directory.Delete(tmpDir, true); } catch { }
         }

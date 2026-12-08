@@ -2226,6 +2226,7 @@ public class Toast : Form
     bool fadingIn = false;
     bool fadingOut = false;
     bool persist = false;
+    bool isShown = false;
     float curAlpha = 0f;
     int lastW = 360, lastH = 44, lastX = 0, lastY = 58;
 
@@ -2262,7 +2263,7 @@ public class Toast : Form
             else if (fadingOut)
             {
                 curAlpha -= 0.13f;
-                if (curAlpha <= 0.04f) { curAlpha = 0f; fadingOut = false; fade.Stop(); Visible = false; }
+                if (curAlpha <= 0.04f) { curAlpha = 0f; fadingOut = false; fade.Stop(); PushLayer(); HideNoActivate(); }
                 else PushLayer();
             }
             else
@@ -2271,7 +2272,38 @@ public class Toast : Form
             }
         };
 
-        Visible = false;
+        isShown = false;
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0021) // WM_MOUSEACTIVATE
+        {
+            m.Result = (IntPtr)3; // MA_NOACTIVATE
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    void ShowNoActivate()
+    {
+        if (IsDisposed) return;
+        if (!IsHandleCreated) CreateHandle();
+        if (!isShown)
+        {
+            Native.SetWindowPos(Handle, new IntPtr(-1), lastX, lastY, Math.Max(120, lastW), Math.Max(36, lastH), 0x0010 | 0x0040);
+            isShown = true;
+        }
+    }
+
+    void HideNoActivate()
+    {
+        if (IsDisposed || !isShown) return;
+        if (IsHandleCreated)
+            Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0080);
+        isShown = false;
     }
 
     protected override CreateParams CreateParams
@@ -2367,9 +2399,9 @@ public class Toast : Form
         ComputeBounds(currentMsg);
         if (!IsHandleCreated) CreateHandle();
         fadingOut = false;
-        if (!Visible) curAlpha = 0.22f;
+        if (!isShown) curAlpha = 0.22f;
         fadingIn = (curAlpha < 0.94f);
-        Visible = true;
+        ShowNoActivate();
         PushLayer();
         if (fadingIn) fade.Start();
         hide.Stop();
@@ -2380,7 +2412,7 @@ public class Toast : Form
     {
         if (IsDisposed) return;
         string msg = text ?? "";
-        if (persist && Visible && currentMsg == msg) return;
+        if (persist && isShown && currentMsg == msg) return;
         currentMsg = msg;
         persist = true;
         fadingIn = false;
@@ -2389,7 +2421,7 @@ public class Toast : Form
         curAlpha = 0.96f;
         ComputeBounds(currentMsg);
         if (!IsHandleCreated) CreateHandle();
-        Visible = true;
+        ShowNoActivate();
         hide.Stop();
         PushLayer();
     }
@@ -2404,7 +2436,7 @@ public class Toast : Form
         fadingOut = false;
         fade.Stop();
         hide.Stop();
-        Visible = false;
+        HideNoActivate();
     }
 
     protected override void Dispose(bool disposing)

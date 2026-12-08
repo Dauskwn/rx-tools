@@ -18,7 +18,7 @@ using Windows.Storage.Streams;
 
 public partial class MainForm : Form
 {
-    public const string APP_VERSION = "V1.8.1";
+    public const string APP_VERSION = "V1.8.2";
 
     Overlay overlay;
     Toast toast;
@@ -89,6 +89,8 @@ public partial class MainForm : Form
     Dictionary<Button, Color> origBorder = new Dictionary<Button, Color>();
     HashSet<Control> themeHooked = new HashSet<Control>();
     Dictionary<Control, TextBoxFrame> textFrames = new Dictionary<Control, TextBoxFrame>();
+    ContextMenuStrip sharedTextBoxMenu;
+    TextBox activeTextBoxMenuTarget;
     int favVersion = 0;
     int ocrBusy = 0;
     int pasteBusy = 0;
@@ -113,8 +115,8 @@ public partial class MainForm : Form
     // ===== 关于 / 自动更新 =====
     public const string UPDATE_URL_DEFAULT = "https://rx-tools.pages.dev/version.json";
     public const string APP_EDITION_SUFFIX = "";
-    public const string APP_VERSION_NUM = "1.8.1";
-    public const string APP_BUILD_DATE = "2026-11-23";
+    public const string APP_VERSION_NUM = "1.8.2";
+    public const string APP_BUILD_DATE = "2026-12-08";
     string updateUrl = UPDATE_URL_DEFAULT;
     Control aboutPage, customPage, settingsPage;
     string dataRootDir = "";
@@ -462,6 +464,7 @@ public partial class MainForm : Form
         ApplyTheme();
         FillSrvList();
         ApplyModeUi();
+        EnsureBuiltinImageSamples();
         UpdateHotkeyLabels();
         if (!string.IsNullOrEmpty(crossImgToLoad)) LoadCrosshairImage(crossImgToLoad, true);
 
@@ -615,6 +618,133 @@ public partial class MainForm : Form
         ApplyThemeToNode(root);
     }
 
+    void EnsureCleanTextBoxMenu(TextBox tb)
+    {
+        if (tb == null || tb.ContextMenuStrip != null) return;
+        if (sharedTextBoxMenu == null)
+        {
+            var menu = new ContextMenuStrip(uiComponents);
+            menu.ShowImageMargin = false;
+
+            var miUndo = new ToolStripMenuItem("撤销");
+            var sep1 = new ToolStripSeparator();
+            var miCut = new ToolStripMenuItem("剪切");
+            var miCopy = new ToolStripMenuItem("复制");
+            var miCopyAll = new ToolStripMenuItem("复制全部");
+            var miPaste = new ToolStripMenuItem("粘贴");
+            var miDelete = new ToolStripMenuItem("删除");
+            var sep2 = new ToolStripSeparator();
+            var miSelectAll = new ToolStripMenuItem("全选");
+
+            menu.Items.AddRange(new ToolStripItem[]
+            {
+                miUndo, sep1, miCut, miCopy, miCopyAll, miPaste, miDelete, sep2, miSelectAll
+            });
+
+            menu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)
+            {
+                var cur = menu.SourceControl as TextBox;
+                if (cur == null || cur.IsDisposed) { e.Cancel = true; return; }
+                activeTextBoxMenuTarget = cur;
+
+                bool ro = cur.ReadOnly;
+                bool hasSel = (cur.SelectionLength > 0);
+                bool hasText = (cur.TextLength > 0);
+
+                if (ro)
+                {
+                    miUndo.Visible = false;
+                    sep1.Visible = false;
+                    miCut.Visible = false;
+                    miPaste.Visible = false;
+                    miDelete.Visible = false;
+                    sep2.Visible = false;
+
+                    miCopy.Visible = true;
+                    miCopy.Enabled = hasSel;
+                    miCopyAll.Visible = true;
+                    miCopyAll.Enabled = hasText;
+                    miSelectAll.Visible = true;
+                    miSelectAll.Enabled = hasText;
+                }
+                else
+                {
+                    miUndo.Visible = true;
+                    miUndo.Enabled = cur.CanUndo;
+                    sep1.Visible = true;
+                    miCut.Visible = true;
+                    miCut.Enabled = hasSel;
+                    miCopy.Visible = true;
+                    miCopy.Enabled = hasSel;
+                    miCopyAll.Visible = false;
+
+                    bool canPaste = false;
+                    try { canPaste = Clipboard.ContainsText(); }
+                    catch { canPaste = false; }
+                    miPaste.Visible = true;
+                    miPaste.Enabled = canPaste;
+
+                    miDelete.Visible = true;
+                    miDelete.Enabled = hasSel;
+                    sep2.Visible = true;
+                    miSelectAll.Visible = true;
+                    miSelectAll.Enabled = hasText;
+                }
+            };
+
+            menu.Closed += delegate { activeTextBoxMenuTarget = null; };
+
+            miUndo.Click += delegate
+            {
+                var cur = activeTextBoxMenuTarget;
+                if (cur != null && !cur.IsDisposed && !cur.ReadOnly && cur.CanUndo) cur.Undo();
+            };
+            miCut.Click += delegate
+            {
+                var cur = activeTextBoxMenuTarget;
+                if (cur != null && !cur.IsDisposed && !cur.ReadOnly && cur.SelectionLength > 0) cur.Cut();
+            };
+            miCopy.Click += delegate
+            {
+                var cur = activeTextBoxMenuTarget;
+                if (cur != null && !cur.IsDisposed && cur.SelectionLength > 0) cur.Copy();
+            };
+            miCopyAll.Click += delegate
+            {
+                var cur = activeTextBoxMenuTarget;
+                if (cur != null && !cur.IsDisposed && cur.TextLength > 0)
+                {
+                    if (TrySetClipboardText(cur.Text))
+                    {
+                        if (toast != null) toast.ShowText("已复制全部内容");
+                    }
+                    else if (toast != null)
+                    {
+                        toast.ShowText("复制失败：剪贴板正被其它软件占用");
+                    }
+                }
+            };
+            miPaste.Click += delegate
+            {
+                var cur = activeTextBoxMenuTarget;
+                if (cur != null && !cur.IsDisposed && !cur.ReadOnly) cur.Paste();
+            };
+            miDelete.Click += delegate
+            {
+                var cur = activeTextBoxMenuTarget;
+                if (cur != null && !cur.IsDisposed && !cur.ReadOnly && cur.SelectionLength > 0) cur.SelectedText = "";
+            };
+            miSelectAll.Click += delegate
+            {
+                var cur = activeTextBoxMenuTarget;
+                if (cur != null && !cur.IsDisposed && cur.TextLength > 0) cur.SelectAll();
+            };
+
+            sharedTextBoxMenu = menu;
+        }
+        tb.ContextMenuStrip = sharedTextBoxMenu;
+    }
+
     void ApplyThemeToNode(Control root)
     {
         if (root == null) return;
@@ -699,6 +829,7 @@ public partial class MainForm : Form
                     textFrames[root] = tf;
                 }
                 tf.RedrawFrame();
+                EnsureCleanTextBoxMenu((TextBox)root);
             }
             var blv = root as BufferedListView;
             if (blv != null) blv.RefreshTheme();
@@ -886,6 +1017,11 @@ public partial class MainForm : Form
         {
             UpdateTimerChainRowsState();
             lvTimerChain.RefreshTheme();
+        }
+        if (lvMacros != null)
+        {
+            RefreshMacroListUi();
+            lvMacros.RefreshTheme();
         }
         RenderChangelog();
         SyncCrossPresetUiState();
@@ -1250,10 +1386,11 @@ public partial class MainForm : Form
             }
         }
 
-        // 动态节能频率：空闲时 160ms，有活动挤服/倒计时/悬浮窗/轮询热键时保持 20ms 高响应
+        // 动态节能频率：空闲时 160ms，有活动挤服/倒计时/悬浮窗/轮询热键/游戏内自定义按键时保持 20ms 高响应
+        TickKeyMacros();
         if (tick != null)
         {
-            int wantInterval = (autoOn || timerRunning || needOverlay || needTimer || anyUnreg) ? 20 : 160;
+            int wantInterval = (autoOn || timerRunning || needOverlay || needTimer || anyUnreg || IsMacroTickHighFreqNeeded()) ? 20 : 160;
             if (tick.Interval != wantInterval) tick.Interval = wantInterval;
         }
 
@@ -1558,6 +1695,7 @@ public partial class MainForm : Form
         isClosing = true;
         try
         {
+            ReleaseAllActiveMacros("close");
             if (autoOn || typingOn)
                 StopActiveJoin(null, "close: stop active join");
         }

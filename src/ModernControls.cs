@@ -826,6 +826,10 @@ public class CustomPhraseCard : Control
     public Color StripeColor = Color.FromArgb(37, 99, 235);
     public bool HasTargetPlaceholder = false;
     public bool IsMultiLine = false;
+    public Image ThumbImage = null;
+    public string ThumbPlaceholder = "图";
+    public string CustomBadgeText = "";
+    public int CustomBadgeTone = 0; // 0=蓝(本地静图) 1=绿(直链) 2=琥珀(GIF动图)
     public event MouseEventHandler CardRightClick;
 
     bool hovered = false;
@@ -836,6 +840,7 @@ public class CustomPhraseCard : Control
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
         Size = new Size(276, 86);
         Margin = new Padding(0, 0, 10, 10);
         Cursor = Cursors.Hand;
@@ -862,22 +867,73 @@ public class CustomPhraseCard : Control
         using (var sb = new SolidBrush(StripeColor))
             Native.FillRoundedRect(g, sb, new Rectangle(3, 10, 3, Math.Max(12, h - 20)), 2);
 
+        bool isImgCard = (ThumbImage != null || !string.IsNullOrEmpty(CustomBadgeText));
+        int textX = 14;
+        if (isImgCard)
+        {
+            Rectangle thumbBox = new Rectangle(12, 9, 68, Math.Max(24, h - 18));
+            using (var tbg = new SolidBrush(ThemePalette.SurfaceAlt))
+                Native.FillRoundedRect(g, tbg, thumbBox, 6);
+            using (var tpen = new Pen(ThemePalette.BorderSubtle, 1f))
+                Native.DrawRoundedRect(g, tpen, thumbBox, 6);
+
+            if (ThumbImage != null)
+            {
+                try
+                {
+                    int iw = Math.Max(1, ThumbImage.Width);
+                    int ih = Math.Max(1, ThumbImage.Height);
+                    float maxW = thumbBox.Width - 6f;
+                    float maxH = thumbBox.Height - 6f;
+                    float sc = Math.Min(maxW / iw, maxH / ih);
+                    int dw = Math.Max(1, (int)Math.Round(iw * sc));
+                    int dh = Math.Max(1, (int)Math.Round(ih * sc));
+                    int dx = thumbBox.X + (thumbBox.Width - dw) / 2;
+                    int dy = thumbBox.Y + (thumbBox.Height - dh) / 2;
+                    var oldInterp = g.InterpolationMode;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(ThumbImage, new Rectangle(dx, dy, dw, dh));
+                    g.InterpolationMode = oldInterp;
+                }
+                catch { }
+            }
+            else
+            {
+                TextRenderer.DrawText(g, string.IsNullOrEmpty(ThumbPlaceholder) ? "图" : ThumbPlaceholder, fTag,
+                    thumbBox, ThemePalette.TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+            textX = thumbBox.Right + 8;
+        }
+
+        string tagTxt = "";
+        Color tagBg = ThemePalette.AccentSoft;
+        Color tagFg = ThemePalette.AccentSoftFg;
+        if (!string.IsNullOrEmpty(CustomBadgeText))
+        {
+            tagTxt = CustomBadgeText;
+            if (CustomBadgeTone == 1) { tagBg = ThemePalette.SuccessSoft; tagFg = ThemePalette.Success; }
+            else if (CustomBadgeTone == 2) { tagBg = ThemePalette.WarningSoft; tagFg = ThemePalette.Warning; }
+        }
+        else if (HasTargetPlaceholder || IsMultiLine)
+        {
+            tagTxt = HasTargetPlaceholder ? "目标联动" : "多行宏";
+            if (!HasTargetPlaceholder) { tagBg = ThemePalette.SuccessSoft; tagFg = ThemePalette.Success; }
+        }
+
         // 标题
-        int tagReserve = (HasTargetPlaceholder || IsMultiLine) ? 68 : 10;
+        int tagReserve = (tagTxt.Length > 0) ? 66 : 8;
         TextRenderer.DrawText(g, TitleText ?? "", fTitle,
-            new Rectangle(14, 9, Math.Max(40, w - 16 - tagReserve), 22), ThemePalette.TextPrimary,
+            new Rectangle(textX, 9, Math.Max(32, w - textX - 4 - tagReserve), 22), ThemePalette.TextPrimary,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
         // 右上角微标签
-        if (HasTargetPlaceholder || IsMultiLine)
+        if (tagTxt.Length > 0)
         {
-            string tagTxt = HasTargetPlaceholder ? "目标联动" : "多行宏";
-            Color tbg = HasTargetPlaceholder ? ThemePalette.AccentSoft : ThemePalette.SuccessSoft;
-            Color tfg = HasTargetPlaceholder ? ThemePalette.AccentSoftFg : ThemePalette.Success;
             Rectangle trc = new Rectangle(w - 64, 10, 56, 18);
-            using (var tb = new SolidBrush(tbg))
+            using (var tb = new SolidBrush(tagBg))
                 Native.FillRoundedRect(g, tb, trc, 4);
-            TextRenderer.DrawText(g, tagTxt, fTag, trc, tfg,
+            TextRenderer.DrawText(g, tagTxt, fTag, trc, tagFg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
 
@@ -886,7 +942,7 @@ public class CustomPhraseCard : Control
         if (prev.Length == 0) prev = "（空内容）";
         if (prev.Length > 140) prev = prev.Substring(0, 140) + "…";
         TextRenderer.DrawText(g, prev, fPreview,
-            new Rectangle(14, 34, Math.Max(40, w - 24), h - 42), ThemePalette.TextSecondary,
+            new Rectangle(textX, 34, Math.Max(32, w - textX - 10), h - 42), ThemePalette.TextSecondary,
             TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
@@ -895,20 +951,24 @@ public class CustomPhraseCard : Control
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); }
+        else if (pressed) { pressed = false; Invalidate(); }
         base.OnMouseDown(e);
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
+        bool leftClick = pressed && (e.Button == MouseButtons.Left) && ClientRectangle.Contains(e.Location);
         if (pressed) { pressed = false; Invalidate(); }
+        base.OnMouseUp(e);
+        if (leftClick) OnClick(e);
         if (e.Button == MouseButtons.Right && CardRightClick != null)
             CardRightClick(this, e);
-        base.OnMouseUp(e);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            if (ThumbImage != null) { ThumbImage.Dispose(); ThumbImage = null; }
             if (fTitle != null) { fTitle.Dispose(); fTitle = null; }
             if (fPreview != null) { fPreview.Dispose(); fPreview = null; }
             if (fTag != null) { fTag.Dispose(); fTag = null; }
