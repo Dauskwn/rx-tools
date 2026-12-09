@@ -76,39 +76,47 @@ public partial class MainForm
         page.Controls.Add(pJoin);
 
         btnAuto = new Button();
-        btnAuto.Text = "▶ 开始挤服 (" + KeyName(2) + ")";
+        btnAuto.Text = "▶ 开始自动进服 (" + KeyName(2) + ")";
         btnAuto.Font = TrackFont("Microsoft YaHei UI", 10f, FontStyle.Bold);
         btnAuto.BackColor = Color.FromArgb(224, 240, 255);
         btnAuto.ForeColor = Color.FromArgb(12, 62, 130);
         btnAuto.FlatStyle = FlatStyle.Flat;
         btnAuto.FlatAppearance.BorderColor = Color.FromArgb(140, 185, 240);
         btnAuto.Cursor = Cursors.Hand;
-        btnAuto.SetBounds(8, 4, 146, 38);
+        btnAuto.SetBounds(8, 4, 156, 38);
         btnAuto.Click += delegate { ToggleStart(); };
         pJoin.Controls.Add(btnAuto);
 
-        var lblMode = new Label();
+        lblMode = new Label();
         lblMode.Text = "模式：";
-        lblMode.SetBounds(158, 13, 44, 22);
+        lblMode.UseMnemonic = false;
+        lblMode.SetBounds(168, 13, 56, 22);
         pJoin.Controls.Add(lblMode);
 
-        rbTapMode = new RadioButton(); rbTapMode.Checked = true; rbTapMode.Visible = false;
-        rbOneIp = new RadioButton(); rbOneIp.Visible = false;
+        rbTapMode = new RadioButton(); rbTapMode.Visible = false;
+        rbOneIp = new RadioButton(); rbOneIp.Checked = true; rbOneIp.Visible = false;
         rbPollMode = new RadioButton(); rbPollMode.Visible = false;
+        rbSlotMode = new RadioButton(); rbSlotMode.Checked = true; rbSlotMode.Visible = false;
         pJoin.Controls.Add(rbTapMode);
         pJoin.Controls.Add(rbOneIp);
         pJoin.Controls.Add(rbPollMode);
+        pJoin.Controls.Add(rbSlotMode);
 
         segJoinMode = new RxSegmentedControl();
-        segJoinMode.Items = new string[] { "手动档", "单一 IP", "收藏轮询" };
-        segJoinMode.SetBounds(204, 8, 198, 30);
+        segJoinMode.Items = new string[] { "自动进服", "古法挤服" };
+        segJoinMode.SetBounds(226, 8, 168, 30);
         segJoinMode.SelectedIndexChanged += delegate
         {
             suppressModeEvent = true;
-            int idx = segJoinMode.SelectedIndex;
-            rbTapMode.Checked = (idx == 0);
-            rbOneIp.Checked = (idx == 1);
-            rbPollMode.Checked = (idx == 2);
+            bool wantSlot = (segJoinMode.SelectedIndex == 0);
+            rbSlotMode.Checked = wantSlot;
+            if (!wantSlot && segLegacyMode != null)
+            {
+                int legIdx = segLegacyMode.SelectedIndex;
+                rbTapMode.Checked = (legIdx == 0);
+                rbOneIp.Checked = (legIdx == 1);
+                rbPollMode.Checked = (legIdx == 2);
+            }
             suppressModeEvent = false;
             OnModeChanged();
         };
@@ -117,31 +125,33 @@ public partial class MainForm
         btnGuide = new Button();
         btnGuide.Text = "?";
         btnGuide.Font = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Bold);
-        btnGuide.SetBounds(408, 10, 26, 26);
+        btnGuide.SetBounds(400, 10, 26, 26);
         btnGuide.Click += delegate { ShowGuide(); };
         pJoin.Controls.Add(btnGuide);
 
         var tipGuide = new ToolTip(uiComponents);
         tipGuide.InitialDelay = 300;
-        tipGuide.SetToolTip(btnGuide, "使用指南：按当前模式查看分步操作与原理说明");
+        tipGuide.SetToolTip(btnGuide, "使用指南：查看当前模式的具体操作步骤与原理说明");
 
-        var lblSpeed = new Label();
-        lblSpeed.Text = "间隔：";
-        lblSpeed.SetBounds(440, 13, 44, 22);
+        lblSpeed = new Label();
+        lblSpeed.Text = "重连间隔：";
+        lblSpeed.UseMnemonic = false;
+        lblSpeed.SetBounds(432, 13, 80, 22);
         pJoin.Controls.Add(lblSpeed);
 
         cmbSpeed = new ThemedComboBox();
         cmbSpeed.DropDownStyle = ComboBoxStyle.DropDownList;
         cmbSpeed.Items.AddRange(TapIntervals);
         cmbSpeed.SelectedIndex = 1;
-        cmbSpeed.SetBounds(486, 10, 90, 26);
+        cmbSpeed.SetBounds(512, 10, 78, 26);
         cmbSpeed.SelectedIndexChanged += delegate { SaveSettings(); RefreshUi(true); };
         pJoin.Controls.Add(cmbSpeed);
+        tipGuide.SetToolTip(cmbSpeed, "古法挤服每隔多少毫秒重试发一次连接/回车（推荐 200ms）");
 
         chkOcr = new CheckBox();
-        chkOcr.Text = "OCR 识别进服后自动停";
+        chkOcr.Text = "进服后自动停";
         chkOcr.Checked = true;
-        chkOcr.SetBounds(582, 12, 182, 24);
+        chkOcr.SetBounds(596, 12, 152, 24);
         chkOcr.CheckedChanged += delegate
         {
             SaveSettings();
@@ -149,6 +159,165 @@ public partial class MainForm
             RefreshUi(true);
         };
         pJoin.Controls.Add(chkOcr);
+        tipGuide.SetToolTip(chkOcr, "自动识别游戏“正在加载插件”画面：确认已连上服务器后立刻停止，防止误踢回主菜单");
+
+        pnlSlotOpts = new Panel();
+        pnlSlotOpts.Tag = "rx-surface-card";
+        pnlSlotOpts.BackColor = ThemePalette.SurfaceAlt;
+        pnlSlotOpts.SetBounds(8, 44, 760, 62);
+        pnlSlotOpts.Visible = false;
+        pnlSlotOpts.Paint += delegate(object snd, PaintEventArgs pe)
+        {
+            var pnl = snd as Panel;
+            if (pnl == null || pnl.Width < 4 || pnl.Height < 4) return;
+            pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var pen = new Pen(ThemePalette.BorderSubtle, 1f))
+                Native.DrawRoundedRect(pe.Graphics, pen, new Rectangle(0, 0, pnl.Width - 1, pnl.Height - 1), 6);
+            using (var barBrush = new SolidBrush(ThemePalette.Accent))
+                pe.Graphics.FillRectangle(barBrush, 1, 5, 3, pnl.Height - 10);
+        };
+        pJoin.Controls.Add(pnlSlotOpts);
+
+        var lblSlotVip = new Label();
+        lblSlotVip.Text = "账号：";
+        lblSlotVip.UseMnemonic = false;
+        lblSlotVip.BackColor = Color.Transparent;
+        lblSlotVip.SetBounds(12, 8, 54, 20);
+        pnlSlotOpts.Controls.Add(lblSlotVip);
+
+        cmbSlotVip = new ThemedComboBox();
+        cmbSlotVip.DropDownStyle = ComboBoxStyle.DropDownList;
+        cmbSlotVip.Items.AddRange(new object[] { "无 VIP（避开8预留位）", "有 VIP（有空位即进）" });
+        cmbSlotVip.SelectedIndex = 1;
+        cmbSlotVip.SetBounds(66, 4, 172, 26);
+        cmbSlotVip.SelectedIndexChanged += delegate
+        {
+            if (suppressSettingsSave) return;
+            slotHasVip = cmbSlotVip.SelectedIndex;
+            SaveSettings();
+            UpdateJoinHint();
+            RefreshUi(true);
+        };
+        pnlSlotOpts.Controls.Add(cmbSlotVip);
+        tipGuide.SetToolTip(cmbSlotVip, "服务器固定保留 8 个 VIP 预留位：无 VIP 需剩 >8 个空位才触发进服，避免误撞 30 秒挤服冷却");
+
+        var lblSlotPoll = new Label();
+        lblSlotPoll.Text = "检测频率：";
+        lblSlotPoll.UseMnemonic = false;
+        lblSlotPoll.BackColor = Color.Transparent;
+        lblSlotPoll.SetBounds(248, 8, 82, 20);
+        pnlSlotOpts.Controls.Add(lblSlotPoll);
+
+        cmbSlotPollSec = new ThemedComboBox();
+        cmbSlotPollSec.DropDownStyle = ComboBoxStyle.DropDownList;
+        cmbSlotPollSec.Items.AddRange(new object[] { "1 秒", "2 秒", "3 秒" });
+        cmbSlotPollSec.SelectedIndex = 0;
+        cmbSlotPollSec.SetBounds(330, 4, 74, 26);
+        cmbSlotPollSec.SelectedIndexChanged += delegate
+        {
+            if (suppressSettingsSave) return;
+            slotPollIdx = cmbSlotPollSec.SelectedIndex;
+            SaveSettings();
+            UpdateJoinHint();
+            RefreshUi(true);
+        };
+        pnlSlotOpts.Controls.Add(cmbSlotPollSec);
+        tipGuide.SetToolTip(cmbSlotPollSec, "后台每隔几秒查一次在线人数（仅查询人数、不向游戏发连接请求，不会触发 30 秒冷却）");
+
+        var lblSlotAfter = new Label();
+        lblSlotAfter.Text = "触发进服后：";
+        lblSlotAfter.UseMnemonic = false;
+        lblSlotAfter.BackColor = Color.Transparent;
+        lblSlotAfter.SetBounds(414, 8, 102, 20);
+        pnlSlotOpts.Controls.Add(lblSlotAfter);
+
+        cmbSlotAfter = new ThemedComboBox();
+        cmbSlotAfter.DropDownStyle = ComboBoxStyle.DropDownList;
+        cmbSlotAfter.Items.AddRange(new object[] { "停止", "失败后重试" });
+        cmbSlotAfter.SelectedIndex = 0;
+        cmbSlotAfter.SetBounds(516, 4, 132, 26);
+        cmbSlotAfter.SelectedIndexChanged += delegate
+        {
+            if (suppressSettingsSave) return;
+            slotAfterMode = cmbSlotAfter.SelectedIndex;
+            SaveSettings();
+            ApplyModeUi();
+            UpdateJoinHint();
+            RefreshUi(true);
+        };
+        pnlSlotOpts.Controls.Add(cmbSlotAfter);
+        tipGuide.SetToolTip(cmbSlotAfter, "失败后重试：触发进服后停等 35 秒避开冷却，由后台识屏确认是否成功加载，未进服则继续自动蹲下一波空位");
+
+        lblSlotMethod = new Label();
+        lblSlotMethod.Text = "💡 提示：GMOD可挂后台，但建议不要最小化（选“失败后重试”时需保持未最小化以便后台识屏）";
+        lblSlotMethod.UseMnemonic = false;
+        lblSlotMethod.AutoEllipsis = true;
+        lblSlotMethod.Font = TrackFont("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
+        lblSlotMethod.ForeColor = Color.FromArgb(24, 78, 148);
+        lblSlotMethod.BackColor = Color.Transparent;
+        lblSlotMethod.TextAlign = ContentAlignment.MiddleLeft;
+        lblSlotMethod.SetBounds(12, 36, 736, 20);
+        pnlSlotOpts.Controls.Add(lblSlotMethod);
+
+        pnlLegacyOpts = new Panel();
+        pnlLegacyOpts.Tag = "rx-surface-card";
+        pnlLegacyOpts.BackColor = ThemePalette.SurfaceAlt;
+        pnlLegacyOpts.SetBounds(8, 44, 760, 62);
+        pnlLegacyOpts.Visible = false;
+        pnlLegacyOpts.Paint += delegate(object snd, PaintEventArgs pe)
+        {
+            var pnl = snd as Panel;
+            if (pnl == null || pnl.Width < 4 || pnl.Height < 4) return;
+            pe.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var pen = new Pen(ThemePalette.BorderSubtle, 1f))
+                Native.DrawRoundedRect(pe.Graphics, pen, new Rectangle(0, 0, pnl.Width - 1, pnl.Height - 1), 6);
+            using (var barBrush = new SolidBrush(IsDark ? Color.FromArgb(240, 173, 78) : Color.FromArgb(217, 119, 6)))
+                pe.Graphics.FillRectangle(barBrush, 1, 5, 3, pnl.Height - 10);
+        };
+        pJoin.Controls.Add(pnlLegacyOpts);
+
+        var lblLegacyWay = new Label();
+        lblLegacyWay.Text = "重连方式：";
+        lblLegacyWay.UseMnemonic = false;
+        lblLegacyWay.BackColor = Color.Transparent;
+        lblLegacyWay.SetBounds(12, 8, 82, 20);
+        pnlLegacyOpts.Controls.Add(lblLegacyWay);
+
+        segLegacyMode = new RxSegmentedControl();
+        segLegacyMode.Items = new string[] { "连按回车", "单一 IP", "多服轮询" };
+        segLegacyMode.SetSelectedSilent(1);
+        segLegacyMode.SetBounds(96, 4, 264, 28);
+        segLegacyMode.SelectedIndexChanged += delegate
+        {
+            suppressModeEvent = true;
+            int legIdx = segLegacyMode.SelectedIndex;
+            rbSlotMode.Checked = false;
+            rbTapMode.Checked = (legIdx == 0);
+            rbOneIp.Checked = (legIdx == 1);
+            rbPollMode.Checked = (legIdx == 2);
+            suppressModeEvent = false;
+            OnModeChanged();
+        };
+        pnlLegacyOpts.Controls.Add(segLegacyMode);
+
+        lblLegacyHintMini = new Label();
+        lblLegacyHintMini.Text = "需先按 ~ 打开游戏控制台";
+        lblLegacyHintMini.UseMnemonic = false;
+        lblLegacyHintMini.AutoEllipsis = true;
+        lblLegacyHintMini.ForeColor = Color.FromArgb(95, 110, 128);
+        lblLegacyHintMini.BackColor = Color.Transparent;
+        lblLegacyHintMini.SetBounds(372, 8, 376, 20);
+        pnlLegacyOpts.Controls.Add(lblLegacyHintMini);
+
+        lblLegacyWarn = new Label();
+        lblLegacyWarn.Text = "⚠ 由于服务器对高频重连行为增加了冷却机制，建议改用新的自动进服功能";
+        lblLegacyWarn.UseMnemonic = false;
+        lblLegacyWarn.AutoEllipsis = true;
+        lblLegacyWarn.Font = TrackFont("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
+        lblLegacyWarn.ForeColor = Color.FromArgb(166, 72, 14);
+        lblLegacyWarn.BackColor = Color.Transparent;
+        lblLegacyWarn.SetBounds(12, 36, 736, 20);
+        pnlLegacyOpts.Controls.Add(lblLegacyWarn);
 
         lblListHint = new Label();
         lblListHint.Text = "单击选中目标服务器，点表头可排序";
@@ -199,12 +368,13 @@ public partial class MainForm
         lvSrv.MultiSelect = true;
         lvSrv.HideSelection = false;
         lvSrv.HeaderStyle = ColumnHeaderStyle.Clickable;
-        lvSrv.Columns.Add("备注名", 104);
-        lvSrv.Columns.Add("真实服务器名（A2S 探测）", 260);
-        lvSrv.Columns.Add("地图", 128);
-        lvSrv.Columns.Add("延迟", 64, HorizontalAlignment.Right);
-        lvSrv.Columns.Add("人数", 108, HorizontalAlignment.Right);
-        lvSrv.Columns.Add("地址", 148);
+        lvSrv.Columns.Add("备注名", 90);
+        lvSrv.Columns.Add("真实服务器名（A2S 探测）", 202);
+        lvSrv.Columns.Add("地图", 104);
+        lvSrv.Columns.Add("回合", 116);
+        lvSrv.Columns.Add("延迟", 66, HorizontalAlignment.Right);
+        lvSrv.Columns.Add("人数", 102, HorizontalAlignment.Right);
+        lvSrv.Columns.Add("地址", 158);
         lvSrv.SetBounds(8, 80, 900, 290);
         lvSrv.ColumnClick += delegate(object snd, ColumnClickEventArgs ce) { SortSrvListByColumn(ce.Column); };
         lvSrv.SelectedIndexChanged += delegate
@@ -2482,14 +2652,31 @@ public partial class MainForm
                 {
                     customSampleVer = iv;
                 }
-                else if (k == "JMode" && rbTapMode != null && iv >= 0 && iv <= 2)
+                else if (k == "JMode" && rbTapMode != null && iv >= 0 && iv <= 3)
                 {
                     suppressModeEvent = true;
-                    if (iv == 0) rbTapMode.Checked = true;
-                    else if (iv == 2) rbPollMode.Checked = true;
-                    else rbOneIp.Checked = true;
-                    if (segJoinMode != null) segJoinMode.SetSelectedSilent(iv);
+                    rbTapMode.Checked = (iv == 0);
+                    rbOneIp.Checked = (iv == 1);
+                    rbPollMode.Checked = (iv == 2);
+                    if (rbSlotMode != null) rbSlotMode.Checked = (iv == 3);
+                    if (segJoinMode != null) segJoinMode.SetSelectedSilent(iv == 3 ? 0 : 1);
+                    if (iv != 3 && segLegacyMode != null) segLegacyMode.SetSelectedSilent(iv);
                     suppressModeEvent = false;
+                }
+                else if (k == "SlotVip" && iv >= 0 && iv <= 1)
+                {
+                    slotHasVip = iv;
+                    if (cmbSlotVip != null) cmbSlotVip.SelectedIndex = iv;
+                }
+                else if (k == "SlotPollIdx" && iv >= 0 && iv <= 2)
+                {
+                    slotPollIdx = iv;
+                    if (cmbSlotPollSec != null) cmbSlotPollSec.SelectedIndex = iv;
+                }
+                else if (k == "SlotAfterMode" && iv >= 0 && iv <= 1)
+                {
+                    slotAfterMode = iv;
+                    if (cmbSlotAfter != null) cmbSlotAfter.SelectedIndex = iv;
                 }
             }
             if (!hasHotkey8 && hkVk[4] == 0x78 && hkMod[4] == 0x0002)
@@ -2602,6 +2789,9 @@ public partial class MainForm
             sb.Append("TimerChains=").Append(TimerChainPreset.SerializePresets(timerPresets)).Append("\r\n");
             sb.Append("TimerCustomChain=").Append(TimerChainPreset.SerializeNodes(timerNodes)).Append("\r\n");
             sb.Append("JMode=").Append(JoinModeIdx).Append("\r\n");
+            sb.Append("SlotVip=").Append(slotHasVip).Append("\r\n");
+            sb.Append("SlotPollIdx=").Append(slotPollIdx).Append("\r\n");
+            sb.Append("SlotAfterMode=").Append(slotAfterMode).Append("\r\n");
             sb.Append("AutoUpdate=").Append(autoUpdateOn ? 1 : 0).Append("\r\n");
             sb.Append("NavCollapsed=").Append(navRailCollapsed ? 1 : 0).Append("\r\n");
             sb.Append("KeyMacrosEnabled=").Append(macrosEnabled ? 1 : 0).Append("\r\n");
@@ -2654,6 +2844,7 @@ public partial class MainForm
     {
         get
         {
+            if (rbSlotMode != null && rbSlotMode.Checked) return 3;
             if (rbTapMode != null && rbTapMode.Checked) return 0;
             if (rbPollMode != null && rbPollMode.Checked) return 2;
             return 1;
@@ -2665,22 +2856,41 @@ public partial class MainForm
         int m = JoinModeIdx;
         bool tap = (m == 0);
         bool poll = (m == 2);
+        bool slot = (m == 3);
+        bool multi = (poll || slot);
+
+        if (segJoinMode != null) segJoinMode.SetSelectedSilent(slot ? 0 : 1);
+        if (!slot && segLegacyMode != null) segLegacyMode.SetSelectedSilent(m);
 
         if (lvSrv != null)
         {
             lvSrv.Visible = !tap;
-            if (lvSrv.CheckBoxes != poll) lvSrv.CheckBoxes = poll;
+            if (lvSrv.CheckBoxes != multi) lvSrv.CheckBoxes = multi;
         }
         if (lblListHint != null)
         {
             lblListHint.Visible = !tap;
             lblListHint.Text = tap
-                ? "手动档无需选服：在游戏内点连接后自动连按回车"
-                : (poll ? "勾选要轮询的服务器，点表头可排序"
-                        : "单击选中目标服务器，点表头可排序");
+                ? "无需在列表选服：在游戏内点一次“连接”保持满员弹窗，再按热键即可"
+                : (slot
+                    ? "勾选想进的服务器（可多选，谁先出达标空位就自动连谁）"
+                    : (poll ? "勾选要轮流连接的服务器（建议 2~5 个），点表头可排序"
+                            : "单击选中目标服务器，点表头可排序"));
         }
-        if (btnCheckAll != null) btnCheckAll.Visible = poll;
-        if (btnUncheckAll != null) btnUncheckAll.Visible = poll;
+        if (lblSpeed != null) lblSpeed.Visible = !slot;
+        if (cmbSpeed != null) cmbSpeed.Visible = !slot;
+        if (pnlSlotOpts != null) pnlSlotOpts.Visible = slot;
+        if (pnlLegacyOpts != null) pnlLegacyOpts.Visible = !slot;
+        if (lblLegacyHintMini != null)
+        {
+            lblLegacyHintMini.Text = tap
+                ? "需在游戏内先点一次“连接”保持弹窗"
+                : (poll ? "需先按 ~ 打开控制台再开始" : "需先按 ~ 打开控制台再开始");
+        }
+        if (chkOcr != null) chkOcr.Visible = !slot;
+
+        if (btnCheckAll != null) btnCheckAll.Visible = multi;
+        if (btnUncheckAll != null) btnUncheckAll.Visible = multi;
         if (btnSyncSrv != null) btnSyncSrv.Visible = !tap;
         if (btnRefreshFav != null) btnRefreshFav.Visible = !tap;
         if (lblTapGuide != null) lblTapGuide.Visible = tap;
@@ -2694,6 +2904,7 @@ public partial class MainForm
         if (btnDelFav != null) btnDelFav.Visible = !tap;
         if (btnEditFav != null) btnEditFav.Visible = !tap;
 
+        UpdateStartButton();
         LayoutJoin();
         UpdateJoinHint();
         if (pJoinPanel != null)
@@ -2740,82 +2951,85 @@ public partial class MainForm
 
         if (m == 0)
         {
-            title = "手动档 · 游戏内点击连接后自动连按回车";
+            title = "古法挤服 · 连按回车";
             steps = new string[] {
                 "1. 打开游戏：Play → 服务器列表，找到目标服务器。",
-                "2. 选中服务器点击“连接”。若弹出“服务器人数已满”提示框，保持开启即可，也不要关闭本工具。",
-                "3. 切换回游戏窗口使其保持在前台，然后按下 " + hkStart + "。",
-                "4. 工具会按所设定的“间隔”自动发送回车键：关闭满员弹窗并重新发起连接。",
-                "5. 进入游戏后再次按 " + hkStart + " 停止（如勾选了 OCR 自动识别，检测到加载画面后会自动停止）。",
+                "2. 选中服务器点击“连接”。若弹出“服务器人数已满”提示框，保持开启即可。",
+                "3. 保持游戏窗口在前台，然后按下 " + hkStart + "。",
+                "4. 工具会按设定的间隔连续按回车：自动关闭满员弹窗并重新连接。",
+                "5. 进入游戏后按 " + hkStart + " 停止（开启“进服后自动停”时检测到加载画面会自动停）。",
             };
             flow = new string[] {
-                "1. 工具在做什么",
-                "· 仅模拟按下回车键（keybd_event 配合硬件扫描码，确保游戏正常响应）。",
-                "· 满员提示框的默认焦点位于确认按钮上，按下回车即关闭弹窗并触发重新连接；",
-                "  持续按回车即可不断重试进入，对画面和操作影响最小。",
-                "· 不模拟鼠标点击，也不修改剪贴板或发送文字，不会打断正常加载流程。",
+                "1. 为什么建议改用新的“自动进服”？",
+                "· 服务器近期新增了高频重连 30 秒冷却，古法挤服满员时反复撞门容易被冷却拦截。",
+                "· “自动进服”在满员期间只后台查人数、不发连接请求，有空位再出手，推荐优先使用。",
                 "",
-                "2. 使用条件",
-                "· 游戏必须处于前台窗口：工具仅向当前前台游戏窗口发送按键，切出游戏时会自动跳过。",
-                "· 满员提示框需保持活动状态（点击连接后默认处于激活状态）。",
-                "",
-                "3. 何时停止",
-                "· 手动停止：按下 " + hkStart + "。",
-                "· 自动停止：开启 OCR 时，后台每 2 秒截取一次游戏画面，识别到“正在加载插件 / 加载中”等进度文字时立即停止，无法识别时不会误停。",
+                "2. 连按回车在做什么",
+                "· 仅模拟按下回车键（关闭满员弹窗并再次尝试连接），不修改剪贴板。",
+                "· 仅当游戏窗口处于前台时才会发送按键，切出游戏自动跳过。",
             };
         }
         else if (m == 1)
         {
-            title = "单一 IP · 专注重试列表中选中的服务器";
+            title = "古法挤服 · 单一 IP";
             steps = new string[] {
                 "1. 启动游戏并停留在主菜单即可（无需打开游戏内服务器列表）。",
-                "2. 在下方服务器列表中单击选中需要进入的服务器。",
-                "3. 若列表中没有该服，可在下方“IP:端口”栏输入地址（备注选填）后点击“★ 加入收藏”，或复制地址后点击“粘贴加服”。",
+                "2. 在下方服务器列表中单击选中目标服务器。",
+                "3. 若列表中没有该服，可在下方填写“IP:端口”加入收藏，或复制地址后点“粘贴加服”。",
                 "4. ★ 切回游戏后按 ~ 打开控制台（必须手动打开，否则无法写入连接指令）。",
-                "5. 保持控制台打开，直接按 " + hkStart + " 开始：",
-                "   工具会自动将 connect 指令粘贴进控制台并回车重试。",
-                "6. 进服后按 " + hkStart + " 停止（如勾选了 OCR 自动识别，检测到加载画面后会自动停止）。",
+                "5. 保持控制台打开，直接按 " + hkStart + " 开始粘贴并回车重连。",
+                "6. 进服后按 " + hkStart + " 停止（开启“进服后自动停”时会自动停止）。",
             };
             flow = new string[] {
-                "1. 工具在做什么",
-                "· 自动生成 \"connect IP:端口\" 写入剪贴板，并在控制台内执行粘贴与回车。",
-                "· 启动前自动备份原剪贴板内容，停止挤服后自动还原。",
-                "· 每次发送严格按所选间隔执行（推荐 200ms 左右）。",
+                "1. 为什么建议改用新的“自动进服”？",
+                "· 服务器已加入高频重连冷却，满员期间持续发 connect 容易触发 30 秒惩罚。",
                 "",
-                "2. 为什么需要手动打开控制台",
-                "· GMod 引擎会拦截模拟按键开关控制台，因此无法由外部程序自动呼出。",
-                "· 正确顺序为：进入游戏 → 按 ~ 打开控制台 → 按 " + hkStart + "（全局热键，无需切回工具）。",
+                "2. 工作方式",
+                "· 自动把 \"connect IP:端口\" 写入剪贴板并在控制台粘贴回车，停止后自动恢复原剪贴板与输入法。",
+                "· GMod 会拦截外部模拟打开控制台，因此需要手动按 ~ 打开控制台。",
+            };
+        }
+        else if (m == 2)
+        {
+            title = "古法挤服 · 多服轮询";
+            steps = new string[] {
+                "1. 启动游戏并停留在主菜单。",
+                "2. 在列表中勾选多个服务器（可用“全选 / 全不选”快速操作）。",
+                "3. ★ 切回游戏后按 ~ 打开控制台（必须手动打开）。",
+                "4. 保持控制台打开，直接按 " + hkStart + " 开始按顺序轮流发 connect。",
+                "5. 进服后按 " + hkStart + " 停止（开启“进服后自动停”时会自动停止）。",
+            };
+            flow = new string[] {
+                "1. 为什么建议改用新的“自动进服”？",
+                "· 服务器已加入高频重连冷却；若只是想同时蹲多个服等空位，用“自动进服”更稳也不打扰操作。",
                 "",
-                "3. 输入法与窗口焦点",
-                "· 开始时会自动将游戏窗口切换为英文输入法，避免中文输入法吞键；任何方式停止都会还原原输入法。",
-                "· 只要游戏已处于前台，就不会反复抢夺焦点或把全屏窗口还原为窗口化。",
+                "2. 多服轮询注意事项",
+                "· 列表第一列带有 ▶ 标记的是当前正在尝试的目标；勾选越多，单服重试周期越长。",
             };
         }
         else
         {
-            title = "收藏轮询 · 在勾选的服务器之间按顺序轮流尝试";
+            title = "自动进服（推荐 · 后台监听空位，防 30s 挤服冷却）";
             steps = new string[] {
-                "1. 启动游戏并停留在主菜单即可（无需打开游戏内服务器列表）。",
-                "2. 在列表中勾选参与轮询的服务器（可通过“全选 / 全不选”快速操作）。",
-                "3. 点击“↻ 刷新人数”可提前查看各服在线情况：红色表示满员，绿色表示有空位（点击“人数”列标题可将有空位的服务器排到最前）。",
-                "4. ★ 切回游戏后按 ~ 打开控制台（必须手动打开，否则无法写入连接指令）。",
-                "5. 保持控制台打开，直接按 " + hkStart + " 开始：",
-                "   工具会按列表顺序依次发送 connect 指令，逐一尝试进入。",
-                "6. 进服后按 " + hkStart + " 停止（如勾选了 OCR 自动识别，检测到加载画面后会自动停止）。",
+                "1. 在下方列表勾选 1 个或多个目标服务器（谁先出现达标空位就自动连谁）。",
+                "2. 选择「账号」身份：",
+                "   · 「无 VIP（避开8预留位）」：服务器固定保留 8 个 VIP 位，工具等空位 >8 才出手，不撞预留位；",
+                "   · 「有 VIP（有空位即进）」：只要剩 ≥1 个空位就立刻进服。",
+                "3. 选择「检测频率」与「触发进服后」策略（推荐“停止”；挂机可用“失败后重试”）。",
+                "4. 点「▶ 开始自动进服」或按 " + hkStart + " 开始，切出去看视频或挂后台都能用（GMOD可挂后台，但建议不要最小化）。",
             };
             flow = new string[] {
-                "1. 工具在做什么",
-                "· 将已勾选的服务器组成轮询队列，按顺序轮流发送 connect 指令。",
-                "· 列表第一列带有 ▶ 标记的服务器，即为当前正在尝试连接的目标。",
-                "· 每个服务器均共享统一发送节拍，因此勾选数量越多，单个服务器的重试间隔越长。",
+                "1. 为什么不会触发服务器 30 秒挤服冷却？",
+                "· 在勾选的服务器满员（或仅剩 VIP 预留位）期间，工具只在后台定时查在线人数，",
+                "  绝不向游戏发任何 connect 请求，不占键鼠也不改剪贴板。",
                 "",
-                "2. 挑选建议",
-                "· 建议勾选 3~6 个服务器：既能错峰进服，又不会让单个服的重试周期过长。",
-                "· 点击“人数”列标题即可快速把有空位的服务器置顶。",
+                "2. Steam 直连是如何工作的？",
+                "· 检测到空位达标时，通过 steam://rungame/4000/76561202255233023/+connect <IP:端口> 直接连服：",
+                "  无需先开游戏，无需打开 ~ 控制台，也没有 Steam 确认弹窗，还能直接顶掉游戏内“服务器已满”提示框。",
                 "",
-                "3. 添加与删除",
-                "· 添加：在“IP:端口”框填入地址后点击“★ 加入收藏”，或复制地址后点击“粘贴加服”。",
-                "· 删除：选中目标行后点击“删除选中”（或按 Delete 键）。",
+                "3. “失败后重试”与后台识屏防误踢",
+                "· 选用“失败后重试”即自动开启后台识屏，冷却期间每 2 秒后台抓图检查 GMod 状态；",
+                "  GMOD可挂后台，但建议不要最小化（可切到别的窗口挡住）：识别到“正在加载插件”立即停止，识别到满人弹窗则等满 35 秒自动继续蹲。",
             };
         }
 
@@ -2851,6 +3065,12 @@ public partial class MainForm
                 warn.BackColor = Color.FromArgb(255, 249, 232);
                 warn.ForeColor = Color.FromArgb(140, 90, 10);
                 warn.Text = "⚠ 手动档无需控制台。请保持游戏窗口在前台，工具仅负责发送回车键。";
+            }
+            else if (m == 3)
+            {
+                warn.BackColor = Color.FromArgb(236, 245, 255);
+                warn.ForeColor = Color.FromArgb(20, 68, 136);
+                warn.Text = "💡 GMOD可挂后台，但建议不要最小化（无需打开控制台；选“失败后重试”时需靠未最小化窗口识屏）。";
             }
             else
             {
@@ -2970,8 +3190,21 @@ public partial class MainForm
             ThemeDialog(f);
             if (IsDark)
             {
-                warn.BackColor = m == 0 ? Color.FromArgb(62, 50, 24) : Color.FromArgb(68, 32, 28);
-                warn.ForeColor = m == 0 ? Color.FromArgb(245, 210, 120) : Color.FromArgb(248, 160, 148);
+                if (m == 0)
+                {
+                    warn.BackColor = Color.FromArgb(62, 50, 24);
+                    warn.ForeColor = Color.FromArgb(245, 210, 120);
+                }
+                else if (m == 3)
+                {
+                    warn.BackColor = Color.FromArgb(24, 42, 68);
+                    warn.ForeColor = Color.FromArgb(135, 195, 255);
+                }
+                else
+                {
+                    warn.BackColor = Color.FromArgb(68, 32, 28);
+                    warn.ForeColor = Color.FromArgb(248, 160, 148);
+                }
             }
             Native.Log("guide shown, mode=" + m);
             f.ShowDialog(this);
@@ -2994,21 +3227,29 @@ public partial class MainForm
     bool BuildTargets(int mode, bool quiet)
     {
         var nextTargets = new List<string>();
-        if (mode == 2)
+        if (mode == 2 || mode == 3)
         {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (lvSrv != null)
                 for (int i = 0; i < lvSrv.Items.Count; i++)
                     if (lvSrv.Items[i].Checked)
                     {
                         string a = Convert.ToString(lvSrv.Items[i].Tag);
-                        if (!string.IsNullOrEmpty(a)) nextTargets.Add(a);
+                        string h; int p;
+                        if (!string.IsNullOrEmpty(a) && ParseHostPort(a, out h, out p))
+                        {
+                            string norm = h + ":" + p;
+                            if (seen.Add(norm)) nextTargets.Add(norm);
+                        }
                     }
             if (nextTargets.Count == 0)
             {
                 if (!quiet)
                 {
-                    toast.ShowText("收藏轮询：先在列表里勾选至少一个服务器");
-                    Native.Log("start: poll but nothing checked");
+                    toast.ShowText(mode == 3
+                        ? "自动进服：先在列表里勾选至少一个服务器"
+                        : "多服轮询：先在列表里勾选至少一个服务器");
+                    Native.Log("start: " + (mode == 3 ? "slotwatch" : "poll") + " but nothing checked");
                 }
                 return false;
             }
@@ -3034,21 +3275,26 @@ public partial class MainForm
         if (multiIdx >= targets.Count) multiIdx = 0;
         if (!quiet)
         {
-            Native.Log("start: mode=" + (mode == 2 ? "poll" : "one") + " targets=" + targets.Count
-                + " first=" + targets[0]);
+            string mname = (mode == 3) ? "slotwatch" : (mode == 2 ? "poll" : "one");
+            Native.Log("start: mode=" + mname + " targets=" + targets.Count + " first=" + targets[0]);
         }
         return true;
     }
 
     void SyncActiveTargets()
     {
-        if (!autoOn || !typingOn) return;
+        if (!autoOn || (!typingOn && !slotWatchOn)) return;
         int m = JoinModeIdx;
-        if (m == 1 || m == 2)
+        if (m == 1 || m == 2 || m == 3)
         {
             if (!BuildTargets(m, true))
             {
                 StopActiveJoin("目标服务器已全部取消，挤服自动停止", "stop: targets empty");
+            }
+            else if (slotWatchOn)
+            {
+                UpdateJoinHint();
+                RefreshUi(false);
             }
         }
     }
@@ -3057,7 +3303,11 @@ public partial class MainForm
     {
         if (btnAuto == null) return;
         bool on = (autoOn || typingOn);
-        btnAuto.Text = on ? ("■ 停止挤服 (" + KeyName(2) + ")") : ("▶ 开始挤服 (" + KeyName(2) + ")");
+        bool slot = (JoinModeIdx == 3) || slotWatchOn;
+        if (slot)
+            btnAuto.Text = on ? ("■ 停止自动进服 (" + KeyName(2) + ")") : ("▶ 开始自动进服 (" + KeyName(2) + ")");
+        else
+            btnAuto.Text = on ? ("■ 停止古法挤服 (" + KeyName(2) + ")") : ("▶ 开始古法挤服 (" + KeyName(2) + ")");
         if (IsDark)
         {
             btnAuto.BackColor = on ? Color.FromArgb(68, 28, 34) : Color.FromArgb(27, 47, 74);
@@ -3078,6 +3328,15 @@ public partial class MainForm
     void StopActiveJoin(string toastMsg, string logReason)
     {
         bool wasTyping = typingOn;
+        Interlocked.Increment(ref slotWatchGen);
+        slotWatchOn = false;
+        slotWatchSawConfirmFail = false;
+        slotWatchCooldownExtended = false;
+        slotWatchOcrBlockedReason = "";
+        Interlocked.Exchange(ref slotWatchInFlight, 0);
+        Interlocked.Exchange(ref slotWatchClaimed, 0);
+        slotWatchCooldownUntilTicks = 0;
+
         ocrHoldSend = false;
         ocrLoadingHits = 0;
         autoOn = false;
@@ -3099,6 +3358,7 @@ public partial class MainForm
         }
 
         RefreshActiveTargetRowHighlight();
+        UpdateJoinHint();
         UpdateStartButton();
         if (!string.IsNullOrEmpty(logReason)) Native.Log(logReason);
         if (!string.IsNullOrEmpty(toastMsg)) toast.ShowText(toastMsg);
@@ -3136,7 +3396,7 @@ public partial class MainForm
     {
         if (autoOn || typingOn)
         {
-            StopActiveJoin("挤服：已停止", "stop: user toggle");
+            StopActiveJoin(slotWatchOn ? "已停止自动进服" : "已停止古法挤服", "stop: user toggle");
             return;
         }
 
@@ -3148,16 +3408,48 @@ public partial class MainForm
         if (m == 0)
         {
             typingOn = false;
+            slotWatchOn = false;
             autoOn = true;
             currentTargetAddr = "";
             UpdateStartButton();
-            toast.ShowText("手动档已开启：保持游戏在前台，按 " + KeyName(2) + " 可随时停止");
+            toast.ShowText("已开启连按回车：请保持游戏在前台并保留满员弹窗，按 " + KeyName(2) + " 可随时停止");
             Native.Log("start: mode=tap");
             RefreshUi(true);
             return;
         }
 
         if (!BuildTargets(m, false)) return;
+
+        if (m == 3)
+        {
+            Interlocked.Increment(ref slotWatchGen);
+            Interlocked.Exchange(ref slotWatchInFlight, 0);
+            Interlocked.Exchange(ref slotWatchClaimed, 0);
+            slotWatchStartedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            slotWatchNextPollTicks = 0;
+            slotWatchCooldownUntilTicks = 0;
+            slotWatchCooldownUiTicks = 0;
+            slotWatchRounds = 0;
+            slotWatchOkCount = 0;
+            slotWatchFailCount = 0;
+            slotWatchLastEvent = "";
+            slotWatchSawConfirmFail = false;
+            slotWatchCooldownExtended = false;
+            slotWatchOcrBlockedReason = "";
+            typingOn = false;
+            slotWatchOn = true;
+            autoOn = true;
+            currentTargetAddr = "";
+            savedClipboardText = null;
+
+            RefreshActiveTargetRowHighlight();
+            UpdateJoinHint();
+            UpdateStartButton();
+            toast.ShowText("已开启自动进服：后台监测 " + targets.Count + " 个服（满员不发连接，有空位即走 Steam 进服）");
+            RefreshUi(true);
+            TickSlotWatch();
+            return;
+        }
 
         savedClipboardText = null;
         try
@@ -3219,6 +3511,305 @@ public partial class MainForm
                 case 3: return 500;
                 default: return 900;
             }
+        }
+    }
+
+    // ===== 自动进服（满员零发包防 30s 冷却 + 并行 A2S 查空位 + VIP=8 预留位过滤 + Steam 后台直连）=====
+    internal const int VIP_RESERVED_SLOTS = 8;
+
+    internal static int SlotMinFreeForVip(bool hasVip)
+    {
+        return hasVip ? 1 : (VIP_RESERVED_SLOTS + 1);
+    }
+
+    internal static int SlotPollMsFromIndex(int idx)
+    {
+        switch (idx)
+        {
+            case 0: return 1000;
+            case 1: return 2000;
+            case 2: return 3000;
+            default: return 1000;
+        }
+    }
+
+    internal static bool IsSlotAvailable(int players, int maxPlayers, int minFreeSlots)
+    {
+        if (maxPlayers <= 0 || players < 0 || players > maxPlayers) return false;
+        int need = (minFreeSlots < 1) ? 1 : minFreeSlots;
+        return (maxPlayers - players) >= need;
+    }
+
+    internal static string BuildSteamGmodConnectUri(string addr)
+    {
+        if (string.IsNullOrWhiteSpace(addr)) return "";
+        string raw = addr.Trim();
+        if (raw.IndexOfAny(new char[] { ' ', '\t', '\r', '\n', '"', '\'', '\\', '/', '?', '#', '&' }) >= 0)
+            return "";
+
+        string target = "";
+        if (raw.StartsWith("[", StringComparison.Ordinal))
+        {
+            int close = raw.IndexOf(']');
+            if (close <= 1) return "";
+            string ipStr = raw.Substring(1, close - 1);
+            IPAddress ip6;
+            if (!IPAddress.TryParse(ipStr, out ip6) || ip6.AddressFamily != AddressFamily.InterNetworkV6)
+                return "";
+            int port = 27015;
+            if (close + 1 < raw.Length)
+            {
+                if (raw[close + 1] != ':') return "";
+                string pt = raw.Substring(close + 2);
+                if (!int.TryParse(pt, out port) || port <= 0 || port > 65535) return "";
+            }
+            target = "[" + ip6.ToString() + "]:" + port;
+        }
+        else
+        {
+            string h;
+            int p;
+            if (!ParseHostPort(raw, out h, out p)) return "";
+            if (h.StartsWith(".", StringComparison.Ordinal) || h.EndsWith(".", StringComparison.Ordinal)
+                || h.IndexOf("..", StringComparison.Ordinal) >= 0)
+                return "";
+            target = h + ":" + p;
+        }
+        return "steam://rungame/4000/76561202255233023/" + Uri.EscapeDataString("+connect " + target);
+    }
+
+    int SlotWatchCooldownRemainSec()
+    {
+        if (slotWatchCooldownUntilTicks <= 0) return 0;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (now >= slotWatchCooldownUntilTicks) return 0;
+        return (int)Math.Ceiling((double)(slotWatchCooldownUntilTicks - now) / System.Diagnostics.Stopwatch.Frequency);
+    }
+
+    void TickSlotWatch()
+    {
+        if (!autoOn || !slotWatchOn) return;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        long freq = System.Diagnostics.Stopwatch.Frequency;
+
+        if (slotWatchCooldownUntilTicks > 0)
+        {
+            if (now >= slotWatchCooldownUntilTicks)
+            {
+                if (ocrHoldSend)
+                {
+                    if (!slotWatchCooldownExtended)
+                    {
+                        slotWatchCooldownExtended = true;
+                        slotWatchCooldownUntilTicks = now + 20L * freq;
+                        slotWatchCooldownUiTicks = now + freq;
+                        slotWatchLastEvent = "检测到正在加载/连接，延迟确认中…";
+                        Native.Log("slotwatch: holding cooldown +20s during load/connect (scene=" + lastOcrScene + ")");
+                        UpdateJoinHint();
+                        RefreshUi(true);
+                        return;
+                    }
+                    StopActiveJoin("检测到游戏仍在连接/加载，为防误踢已停止续蹲", "slotwatch: still loading after cooldown extension -> stop");
+                    return;
+                }
+                if (!slotWatchSawConfirmFail && !string.IsNullOrEmpty(slotWatchOcrBlockedReason))
+                {
+                    StopActiveJoin(slotWatchOcrBlockedReason + "，为防误踢已停止续蹲（未进服请恢复游戏窗口后重试）",
+                        "slotwatch: stopped safely at cooldown end (" + slotWatchOcrBlockedReason + ")");
+                    return;
+                }
+
+                slotWatchCooldownUntilTicks = 0;
+                slotWatchCooldownExtended = false;
+                slotWatchSawConfirmFail = false;
+                slotWatchOcrBlockedReason = "";
+                currentTargetAddr = "";
+                Interlocked.Exchange(ref slotWatchClaimed, 0);
+                slotWatchNextPollTicks = 0;
+                slotWatchLastEvent = "冷却结束，恢复监听";
+                Native.Log("slotwatch: cooldown finished, resume polling");
+                RefreshActiveTargetRowHighlight();
+                UpdateJoinHint();
+                RefreshUi(true);
+            }
+            else if (now >= slotWatchCooldownUiTicks)
+            {
+                slotWatchCooldownUiTicks = now + freq;
+                UpdateJoinHint();
+                RefreshUi(true);
+            }
+            return;
+        }
+
+        if (now >= slotWatchCooldownUiTicks)
+        {
+            slotWatchCooldownUiTicks = now + freq;
+            UpdateJoinHint();
+        }
+
+        if (Interlocked.CompareExchange(ref slotWatchInFlight, 0, 0) == 0 && now >= slotWatchNextPollTicks)
+        {
+            StartSlotWatchRound();
+        }
+    }
+
+    void StartSlotWatchRound()
+    {
+        if (!autoOn || !slotWatchOn || isClosing) return;
+        if (targets == null || targets.Count == 0)
+        {
+            StopActiveJoin("目标服务器已全部取消，空位蹲服已停止", "slotwatch: targets empty");
+            return;
+        }
+
+        string[] snap = targets.ToArray();
+        int myGen = Interlocked.CompareExchange(ref slotWatchGen, 0, 0);
+        int minFree = SlotMinFreeForVip(slotHasVip == 1);
+        int pollMs = SlotPollMsFromIndex(slotPollIdx);
+        long freq = System.Diagnostics.Stopwatch.Frequency;
+
+        slotWatchRounds++;
+        slotWatchNextPollTicks = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(pollMs * (freq / 1000.0));
+        Interlocked.Exchange(ref slotWatchInFlight, snap.Length);
+
+        for (int i = 0; i < snap.Length; i++)
+        {
+            string addr = snap[i];
+            string host;
+            int port;
+            if (!ParseHostPort(addr, out host, out port))
+            {
+                Interlocked.Decrement(ref slotWatchInFlight);
+                continue;
+            }
+
+            string alias = "";
+            for (int k = 0; k < favList.Length; k++)
+            {
+                if (string.Equals(AddrOf(favList[k]), addr, StringComparison.OrdinalIgnoreCase))
+                {
+                    string[] ps = favList[k].Split('|');
+                    if (ps.Length > 1) alias = ps[1].Trim();
+                    break;
+                }
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string srvName = "", mapName = "";
+                int pingMs = -1, players = 0, maxPlayers = 0;
+                bool ok = false;
+                try
+                {
+                    ok = A2SQuery(host, port, 1600, out srvName, out mapName, out pingMs, out players, out maxPlayers);
+                }
+                catch { ok = false; }
+                finally
+                {
+                    Interlocked.Decrement(ref slotWatchInFlight);
+                }
+
+                SafeBeginInvoke(delegate
+                {
+                    if (isClosing || IsDisposed || !autoOn || !slotWatchOn) return;
+                    if (myGen != Interlocked.CompareExchange(ref slotWatchGen, 0, 0)) return;
+
+                    if (ok) slotWatchOkCount++;
+                    else slotWatchFailCount++;
+
+                    int fi = -1;
+                    for (int k = 0; k < favList.Length; k++)
+                    {
+                        if (string.Equals(AddrOf(favList[k]), addr, StringComparison.OrdinalIgnoreCase))
+                        {
+                            fi = k;
+                            break;
+                        }
+                    }
+                    if (fi >= 0 && fi < favCount.Length)
+                    {
+                        favCount[fi] = ok ? players : -1;
+                        favMax[fi] = ok ? maxPlayers : 0;
+                        if (fi < favMap.Length) favMap[fi] = ok ? (mapName ?? "") : "";
+                        if (fi < favPing.Length) favPing[fi] = ok ? pingMs : -1;
+                        if (ok && fi < favName.Length && !string.IsNullOrEmpty(srvName)) favName[fi] = srvName;
+                        if (ok && CacheSrvName(fi, srvName)) SaveFavs();
+                        UpdateSrvRow(fi);
+                    }
+
+                    if (ok && IsSlotAvailable(players, maxPlayers, minFree) && slotWatchCooldownUntilTicks <= 0)
+                    {
+                        if (Interlocked.CompareExchange(ref slotWatchClaimed, 1, 0) == 0)
+                        {
+                            ExecuteSlotTrigger(addr, alias, players, maxPlayers);
+                            return;
+                        }
+                    }
+
+                    if (Interlocked.CompareExchange(ref slotWatchInFlight, 0, 0) == 0)
+                    {
+                        UpdateJoinHint();
+                    }
+                });
+            });
+        }
+    }
+
+    void ExecuteSlotTrigger(string addr, string alias, int players, int maxPlayers)
+    {
+        string label = string.IsNullOrEmpty(alias) ? addr : (alias + " (" + addr + ")");
+        currentTargetAddr = addr;
+        RefreshActiveTargetRowHighlight();
+        try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
+
+        bool launched = false;
+        string uri = BuildSteamGmodConnectUri(addr);
+        if (!string.IsNullOrEmpty(uri))
+        {
+            try
+            {
+                using (var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true })) { }
+                launched = true;
+                Native.Log("slotwatch steam connect -> " + addr + " (" + players + "/" + maxPlayers + ")");
+            }
+            catch (Exception ex)
+            {
+                Native.Log("slotwatch steam connect EX: " + ex.Message);
+                slotWatchLastEvent = "Steam 拉起失败：" + ex.Message;
+                toast.ShowText("无法唤起 Steam 进服：" + ex.Message);
+            }
+        }
+
+        if (!launched)
+        {
+            Interlocked.Exchange(ref slotWatchClaimed, 0);
+            currentTargetAddr = "";
+            RefreshActiveTargetRowHighlight();
+            UpdateJoinHint();
+            return;
+        }
+
+        string hitSummary = label + " " + players + "/" + maxPlayers + " [Steam]";
+        slotWatchLastEvent = "已触发 " + hitSummary;
+
+        if (slotAfterMode == 0)
+        {
+            StopActiveJoin("发现空位，已发起进服：" + hitSummary, "slotwatch: triggered once -> " + addr);
+        }
+        else
+        {
+            slotWatchCooldownUntilTicks = System.Diagnostics.Stopwatch.GetTimestamp() + 35L * System.Diagnostics.Stopwatch.Frequency;
+            slotWatchCooldownUiTicks = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency;
+            slotWatchCooldownExtended = false;
+            slotWatchSawConfirmFail = false;
+            slotWatchOcrBlockedReason = "";
+            tapOcrAt = DateTime.Now;
+            ocrLoadingHits = 0;
+            ocrHoldSend = false;
+            Native.Log("slotwatch: triggered + 35s cooldown -> " + addr);
+            toast.ShowText("已触发进服：" + hitSummary + "（进入 35 秒防冷却保护）");
+            UpdateJoinHint();
+            RefreshUi(true);
         }
     }
 
@@ -3373,70 +3964,10 @@ public partial class MainForm
         }
     }
 
-    string OcrGameWindow(IntPtr hwnd)
+    internal static string ClassifyOcrText(string text)
     {
-        try
-        {
-            Native.RECT r;
-            if (!Native.GetWindowRect(hwnd, out r)) return null;
-            int w = r.R - r.L, h = r.B - r.T;
-            if (w < 400 || h < 300) return null;
-
-            using (var bmp = new Bitmap(w, h))
-            {
-                using (var g = Graphics.FromImage(bmp))
-                    g.CopyFromScreen(r.L, r.T, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
-                // 以前统一缩到 1280 宽，1080p 下左侧那行灰字会被缩糊
-                int scale = w >= 1280 ? 1 : 1280 / Math.Max(1, w);
-                return OcrBitmapText(bmp, Math.Max(1, scale));
-            }
-        }
-        catch (Exception ex)
-        {
-            Native.Log("ocr fail: " + ex.Message);
-            return null;
-        }
-    }
-
-    // 读条界面左侧那行「正在加载插件中…」：字小又灰，整屏 OCR 常读不到。
-    // 这里单独截左中一条带、放大 3 倍再认一次，只用来找这几个词。
-    string OcrLoadingBand(IntPtr hwnd)
-    {
-        try
-        {
-            Native.RECT r;
-            if (!Native.GetWindowRect(hwnd, out r)) return null;
-            int w = r.R - r.L, h = r.B - r.T;
-            if (w < 400 || h < 300) return null;
-
-            int bx = r.L + (int)(w * 0.02);
-            int by = r.T + (int)(h * 0.32);
-            int bw = Math.Max(200, (int)(w * 0.46));
-            int bh = Math.Max(80, (int)(h * 0.22));
-
-            using (var bmp = new Bitmap(bw, bh))
-            {
-                using (var g = Graphics.FromImage(bmp))
-                    g.CopyFromScreen(bx, by, 0, 0, new Size(bw, bh), CopyPixelOperation.SourceCopy);
-                return OcrBitmapText(bmp, 3);
-            }
-        }
-        catch (Exception ex) { Native.LogWarn("OcrLoadingBand", ex); return null; }
-    }
-
-    string lastOcrRaw = "";          // 最近一次 OCR 原文（RX_OCR_DUMP=1 时写日志）
-    string lastOcrRawScene = "";
-
-    string OcrScene()
-    {
-        IntPtr gw = Native.FindGameWindow();
-        if (gw == IntPtr.Zero) return "nogame";
-        string text = OcrGameWindow(gw);
-        if (text == null) return "fail";
-        lastOcrRaw = text;
-
         // OCR 结果里中文字之间常带空格（"服 务 器 列 表"），先去掉空白再匹配
-        string flat = Regex.Replace(text, "\\s+", "");
+        string flat = Regex.Replace(text ?? "", "\\s+", "");
 
         // ⓪ 主菜单（开始新游戏/寻找多人游戏/插件/副本/存档/回放/选项/退出）
         //    满员被踢回来就是这个画面，绝对不能当成"已进服"
@@ -3465,44 +3996,111 @@ public partial class MainForm
             || flat.IndexOf("正在加载地图", StringComparison.Ordinal) >= 0)
             return "loading_plugin";
 
-
-        // ③ 控制台日志 / 满员提示：挤服全程控制台都开着，屏上是 "Connecting to…"
-        //    "Disconnected…" 这类文本，里面混着 Loading 字样也不能当读条。
+        // ③ 满员/断连弹窗：明确说明被服务器拒连，可安全结束冷却后继续蹲位
         if (flat.IndexOf("CONNREJECT", StringComparison.OrdinalIgnoreCase) >= 0
             || flat.IndexOf("Disconnected", StringComparison.OrdinalIgnoreCase) >= 0
-            || flat.IndexOf("Connectingto", StringComparison.OrdinalIgnoreCase) >= 0
-            || flat.IndexOf("Attemptedtoprecache", StringComparison.OrdinalIgnoreCase) >= 0
-            || flat.IndexOf("WorkshopID", StringComparison.OrdinalIgnoreCase) >= 0
             || flat.IndexOf("人数已满", StringComparison.Ordinal) >= 0
-            || flat.IndexOf("服务器已满", StringComparison.Ordinal) >= 0)
+            || flat.IndexOf("服务器已满", StringComparison.Ordinal) >= 0
+            || flat.IndexOf("Serverisfull", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "modal_full";
+
+        // ④ 控制台日志
+        if (flat.IndexOf("Connectingto", StringComparison.OrdinalIgnoreCase) >= 0
+            || flat.IndexOf("Attemptedtoprecache", StringComparison.OrdinalIgnoreCase) >= 0
+            || flat.IndexOf("WorkshopID", StringComparison.OrdinalIgnoreCase) >= 0)
             return "console";
 
-        // ④ 弱信号：只有读条界面才有的词，同样排除控制台干扰
+        // ⑤ 弱信号：只有读条界面才有的词，同样排除控制台干扰
         if (flat.IndexOf("加载中", StringComparison.Ordinal) >= 0
             || flat.IndexOf("正在加载", StringComparison.Ordinal) >= 0
             || flat.IndexOf("Loadingmap", StringComparison.OrdinalIgnoreCase) >= 0
-            || flat.IndexOf("Loadingaddons", StringComparison.OrdinalIgnoreCase) >= 0)
+            || flat.IndexOf("Loadingaddons", StringComparison.OrdinalIgnoreCase) >= 0
+            || flat.IndexOf("Sendingclientinfo", StringComparison.OrdinalIgnoreCase) >= 0)
             return "loading";
 
         if (flat.IndexOf("连接服务器", StringComparison.Ordinal) >= 0
             || flat.IndexOf("Connecting", StringComparison.OrdinalIgnoreCase) >= 0)
             return "connecting";
 
-        // 整屏没读到读条文字 → 单独认左中那条带（放大 3 倍再 OCR）
-        string band = OcrLoadingBand(gw);
-        if (!string.IsNullOrEmpty(band))
-        {
-            string bf = Regex.Replace(band, "\\s+", "");
-            if (bf.IndexOf("加载插件", StringComparison.Ordinal) >= 0
-                || bf.IndexOf("加载地图", StringComparison.Ordinal) >= 0)
-            {
-                lastOcrRaw = band;
-                return "loading_plugin";
-            }
-        }
-
         if (flat.Length < 8) return "blank";
         return "other";
+    }
+
+    string OcrCroppedRegion(Bitmap fullBmp, double xFrac, double yFrac, double wFrac, double hFrac, int scale)
+    {
+        if (fullBmp == null) return null;
+        try
+        {
+            int w = fullBmp.Width, h = fullBmp.Height;
+            int bx = Math.Max(0, Math.Min(w - 1, (int)(w * xFrac)));
+            int by = Math.Max(0, Math.Min(h - 1, (int)(h * yFrac)));
+            int bw = Math.Max(1, Math.Min(w - bx, (int)(w * wFrac)));
+            int bh = Math.Max(1, Math.Min(h - by, (int)(h * hFrac)));
+            if (bw < 60 || bh < 40) return null;
+            using (var sub = fullBmp.Clone(new Rectangle(bx, by, bw, bh), fullBmp.PixelFormat))
+                return OcrBitmapText(sub, scale);
+        }
+        catch (Exception ex) { Native.LogWarn("OcrCroppedRegion", ex); return null; }
+    }
+
+    string lastOcrRaw = "";          // 最近一次 OCR 原文（RX_OCR_DUMP=1 时写日志）
+    string lastOcrRawScene = "";
+
+    string OcrScene()
+    {
+        IntPtr gw = Native.FindGameWindow();
+        if (gw == IntPtr.Zero) return "nogame";
+
+        string capMethod;
+        using (Bitmap fullBmp = Native.CaptureWindowBitmap(gw, out capMethod))
+        {
+            if (capMethod != lastOcrCapMethod)
+            {
+                lastOcrCapMethod = capMethod;
+                Native.Log("ocr capture=" + capMethod
+                    + (fullBmp != null ? (" (" + fullBmp.Width + "x" + fullBmp.Height + ")") : ""));
+            }
+            if (fullBmp == null)
+            {
+                if (capMethod == "minimized") return "minimized";
+                if (capMethod == "pw_blank" || capMethod == "pw_fail") return "occluded_blank";
+                return "fail";
+            }
+
+            // 以前统一缩到 1280 宽，1080p 下左侧那行灰字会被缩糊
+            int scale = fullBmp.Width >= 1280 ? 1 : 1280 / Math.Max(1, fullBmp.Width);
+            string text = OcrBitmapText(fullBmp, Math.Max(1, scale));
+            if (text == null) return "fail";
+            lastOcrRaw = text;
+
+            string scene = ClassifyOcrText(text);
+            if (scene != "blank" && scene != "other" && scene != "connecting") return scene;
+
+            // 读条界面左侧那行「正在加载插件中…」字小又灰，单独裁左中条带放大 3 倍再认
+            string band = OcrCroppedRegion(fullBmp, 0.02, 0.32, 0.46, 0.22, 3);
+            if (!string.IsNullOrEmpty(band))
+            {
+                string bs = ClassifyOcrText(band);
+                if (bs == "loading_plugin" || bs == "loading")
+                {
+                    lastOcrRaw = band;
+                    return bs;
+                }
+            }
+
+            // 中央「Disconnected by SRC_CONREJECT / 服务器已满」小弹窗单独裁 2 倍放大识别
+            string mid = OcrCroppedRegion(fullBmp, 0.22, 0.28, 0.56, 0.44, 2);
+            if (!string.IsNullOrEmpty(mid))
+            {
+                string ms = ClassifyOcrText(mid);
+                if (ms == "modal_full" || ms == "menu")
+                {
+                    lastOcrRaw = mid;
+                    return ms;
+                }
+            }
+            return scene;
+        }
     }
 
     void TriggerOcrCheckAsync()
@@ -3533,23 +4131,51 @@ public partial class MainForm
                     // 第一帧就先停止发 connect，避免在确认期间又把人踢回菜单。
                     ocrLoadingHits++;
                     ocrHoldSend = true;
+                    slotWatchOcrBlockedReason = "";
                     Native.Log("enter-mode: ocr 加载插件 hit " + ocrLoadingHits + "/2 (暂停发送)");
                     if (ocrLoadingHits < 2) return;
                     ocrLoadingHits = 0;
                     StopActiveJoin("已进服（加载插件画面），已自动停止", "enter-mode: ocr 加载插件 x2 -> joined, stop");
                     return;
                 }
-                if (scene == "loading")
+                if (scene == "loading" || scene == "connecting")
                 {
-                    // 弱信号（加载中/Loadingmap…）不常驻，单帧不可信，只记日志并恢复发送
-                    Native.Log("enter-mode: ocr weak loading ignored");
                     ocrLoadingHits = 0;
-                    ocrHoldSend = false;
+                    if (slotWatchOn)
+                    {
+                        ocrHoldSend = true;
+                        slotWatchOcrBlockedReason = "";
+                        slotWatchSawConfirmFail = false;
+                        Native.Log("slotwatch: ocr hold cooldown (" + scene + ")");
+                    }
+                    else
+                    {
+                        // 弱信号（加载中/Loadingmap…）对暴力挤服不常驻，单帧不暂停
+                        Native.Log("enter-mode: ocr weak loading ignored");
+                        ocrHoldSend = false;
+                    }
                     return;
                 }
                 ocrLoadingHits = 0;
                 ocrHoldSend = false;
-                // menu / list / console / other 一律视为"还没进服"，什么都不做
+
+                if (slotWatchOn && (scene == "modal_full" || scene == "menu" || scene == "list"))
+                {
+                    slotWatchSawConfirmFail = true;
+                    slotWatchOcrBlockedReason = "";
+                }
+                else if (slotWatchOn && scene == "minimized")
+                {
+                    slotWatchOcrBlockedReason = "GMod 已最小化，无法后台识屏确认";
+                    return;
+                }
+                else if (slotWatchOn && scene == "occluded_blank")
+                {
+                    slotWatchOcrBlockedReason = "GMod 后台被遮挡时系统返回黑帧";
+                    return;
+                }
+
+                // menu / list / console / modal_full / other 一律视为"还没进服"，什么都不做
                 if (scene == "fail")
                 {
                     tapOcrFail++;
@@ -3557,6 +4183,11 @@ public partial class MainForm
                     if (tapOcrFail >= 3)
                     {
                         tapOcrFail = 0;
+                        if (slotWatchOn)
+                        {
+                            StopActiveJoin("当前系统不支持后台识屏，为防误踢已停止续蹲", "slotwatch: ocr unavailable -> stop safely");
+                            return;
+                        }
                         if (chkOcr != null) chkOcr.Checked = false;
                         SaveSettings();
                         Native.Log("enter-mode: ocr disabled automatically");

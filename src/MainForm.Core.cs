@@ -18,7 +18,7 @@ using Windows.Storage.Streams;
 
 public partial class MainForm : Form
 {
-    public const string APP_VERSION = "V1.8.2";
+    public const string APP_VERSION = "V1.8.3";
 
     Overlay overlay;
     Toast toast;
@@ -48,6 +48,23 @@ public partial class MainForm : Form
 
     bool autoOn = false;
     bool typingOn = false;
+    bool slotWatchOn = false;
+    bool slotWatchSawConfirmFail = false;
+    bool slotWatchCooldownExtended = false;
+    string slotWatchOcrBlockedReason = "";
+    string lastOcrCapMethod = "";
+    int slotWatchGen = 0;
+    int slotWatchInFlight = 0;
+    int slotWatchClaimed = 0;
+    long slotWatchStartedTicks = 0;
+    long slotWatchNextPollTicks = 0;
+    long slotWatchCooldownUntilTicks = 0;
+    long slotWatchCooldownUiTicks = 0;
+    int slotWatchRounds = 0, slotWatchOkCount = 0, slotWatchFailCount = 0;
+    string slotWatchLastEvent = "";
+    int slotHasVip = 1;        // 0=无 VIP（避开 8 个预留位，需 >8 空位），1=有 VIP（≥1 空位，默认）
+    int slotPollIdx = 0;       // 0..2 -> 1000, 2000, 3000 ms
+    int slotAfterMode = 0;     // 0=停止, 1=失败后重试
     volatile bool isClosing = false;
     public static bool IsDark = false;
     int themeMode = 2;   // 0 = 跟随系统，1 = 夜间深色，2 = 护眼浅色（默认）
@@ -112,11 +129,17 @@ public partial class MainForm : Form
     int[] favPing = new int[0];
     int[] favMax = new int[0];
     string favPath = "";
+    Dictionary<string, ServerRoundState> srvRoundMap = new Dictionary<string, ServerRoundState>(StringComparer.OrdinalIgnoreCase);
+    int srvStatusBusy = 0;
+    DateTime lastSrvStatusAt = DateTime.MinValue;
+    DateTime srvStatusBackoffUntil = DateTime.MinValue;
+    long lastRoundUiSec = -1;
+    bool srvStatusFallbackMode = false;
     // ===== 关于 / 自动更新 =====
     public const string UPDATE_URL_DEFAULT = "https://rx-tools.pages.dev/version.json";
     public const string APP_EDITION_SUFFIX = "";
-    public const string APP_VERSION_NUM = "1.8.2";
-    public const string APP_BUILD_DATE = "2026-12-08";
+    public const string APP_VERSION_NUM = "1.8.3";
+    public const string APP_BUILD_DATE = "2026-12-10";
     string updateUrl = UPDATE_URL_DEFAULT;
     Control aboutPage, customPage, settingsPage;
     string dataRootDir = "";
@@ -247,12 +270,14 @@ public partial class MainForm : Form
     CheckBox chkOcr;
 
     // ===== V1.4 / V1.5 挤服页控件与状态 =====
-    Panel pJoinPanel;
-    RadioButton rbTapMode, rbOneIp, rbPollMode;
+    Panel pJoinPanel, pnlSlotOpts, pnlLegacyOpts;
+    RadioButton rbTapMode, rbOneIp, rbPollMode, rbSlotMode;
+    RxSegmentedControl segLegacyMode;
     BufferedListView lvSrv;
     Button btnRefreshFav, btnSyncSrv, btnCheckAll, btnUncheckAll, btnAddFav, btnPasteFav, btnDelFav, btnEditFav;
     ContextMenuStrip cmsSrv;
-    Label lblListHint, lblJoinHint, lblNewIp, lblNewAlias, lblTapGuide, lblCrossHint;
+    Label lblMode, lblSpeed, lblSlotMethod, lblLegacyHintMini, lblLegacyWarn, lblListHint, lblJoinHint, lblNewIp, lblNewAlias, lblTapGuide, lblCrossHint;
+    ComboBox cmbSlotVip, cmbSlotPollSec, cmbSlotAfter;
     TextBox txtNewIp, txtNewAlias;
     Button btnGuide;
     bool suppressListCheck = false;
@@ -278,12 +303,12 @@ public partial class MainForm : Form
     static readonly int[] HKDefVk = { 0x74, 0x75, 0x76, 0x77, 0x7A, 0x78, 0x79, 0x78 };
     static readonly int[] HKDefMod = { 0, 0, 0, 0, 0x0002, 0, 0, 0x0002 };
     static readonly string[] HKFunc = {
-        "准星 换样式", "挤服 开始/停止", "准星 换颜色", "准星 显示/隐藏", "退出工具",
+        "准星 换样式", "自动进服/挤服 启停", "准星 换颜色", "准星 显示/隐藏", "退出工具",
         "倒计时 开始/重置", "倒计时 显示/隐藏", "倒计时 暂停/继续"
     };
     static readonly string[] HKTip = {
         "在 6 种准星样式之间循环",
-        "开始 / 停止挤服（按当前模式）",
+        "开始或停止当前的自动进服 / 古法挤服",
         "在 6 种颜色之间循环",
         "把准星显示出来或收起来",
         "直接关掉工具箱",
@@ -1000,6 +1025,11 @@ public partial class MainForm : Form
         if (statusPillBar != null) statusPillBar.Invalidate();
         if (playerRightHost != null) playerRightHost.BackColor = ThemePalette.Canvas;
         if (segJoinMode != null) segJoinMode.Invalidate();
+        if (segLegacyMode != null) segLegacyMode.Invalidate();
+        if (lblSlotMethod != null)
+            lblSlotMethod.ForeColor = IsDark ? Color.FromArgb(125, 190, 255) : Color.FromArgb(24, 78, 148);
+        if (lblLegacyWarn != null)
+            lblLegacyWarn.ForeColor = IsDark ? Color.FromArgb(240, 173, 78) : Color.FromArgb(166, 72, 14);
         if (timerTimeline != null) timerTimeline.Invalidate();
 
         UpdateStartButton();
@@ -1197,17 +1227,19 @@ public partial class MainForm : Form
         int m = JoinModeIdx;
 
         string tg;
-        if (autoOn && typingOn && targets != null && targets.Count > 0)
+        if (autoOn && (typingOn || slotWatchOn) && targets != null && targets.Count > 0)
         {
             tg = (targets.Count == 1)
                 ? targets[0]
-                : ("正在挤 " + (string.IsNullOrEmpty(currentTargetAddr) ? targets[0] : currentTargetAddr) + " (共" + targets.Count + "服)");
+                : (slotWatchOn
+                    ? ("已勾 " + targets.Count + " 个服")
+                    : ("正在挤 " + (string.IsNullOrEmpty(currentTargetAddr) ? targets[0] : currentTargetAddr) + " (共" + targets.Count + "服)"));
         }
         else if (m == 0)
         {
             tg = "连按回车";
         }
-        else if (m == 2)
+        else if (m == 2 || m == 3)
         {
             int nchk = 0;
             if (lvSrv != null) for (int i = 0; i < lvSrv.Items.Count; i++) if (lvSrv.Items[i].Checked) nchk++;
@@ -1219,13 +1251,29 @@ public partial class MainForm : Form
             tg = selAddr.Length > 0 ? selAddr : "未选服";
         }
 
-        // 挤服进行中：顶部常驻提醒（含当前热键），停止后自动收起
+        // 进服/挤服进行中：顶部常驻提醒（含当前热键），停止后自动收起
         if (autoOn || typingOn)
         {
-            string runningMode = typingOn
-                ? ("粘贴 connect · " + tg)
-                : "连按回车（游戏里点连接）";
-            toast.ShowPersistent("正在挤服 · 按 " + KeyName(2) + " 停止　—　" + runningMode);
+            string runningMode;
+            if (slotWatchOn)
+            {
+                if (slotWatchCooldownUntilTicks > 0)
+                {
+                    int remCd = SlotWatchCooldownRemainSec();
+                    toast.ShowPersistent("自动进服 · 冷却保护 " + remCd + "s（防 30s 惩罚）· 按 " + KeyName(2) + " 停止");
+                }
+                else
+                {
+                    toast.ShowPersistent("自动进服 · 正在后台蹲 " + tg + " · 按 " + KeyName(2) + " 停止");
+                }
+            }
+            else
+            {
+                runningMode = typingOn
+                    ? ("粘贴 connect · " + tg)
+                    : "游戏内连按回车";
+                toast.ShowPersistent("古法挤服 · " + runningMode + " · 按 " + KeyName(2) + " 停止");
+            }
         }
         else
         {
@@ -1396,7 +1444,16 @@ public partial class MainForm : Form
 
         if (autoOn)
         {
-            if (!typingOn)
+            if (slotWatchOn)
+            {
+                TickSlotWatch();
+                // 选用“失败后重试”进入 35 秒冷却时强制启用后台识屏防误踢，不依赖古法模式的独立勾选框
+                if (slotWatchCooldownUntilTicks > 0 && (DateTime.Now - tapOcrAt).TotalSeconds >= 2.0)
+                {
+                    TriggerOcrCheckAsync();
+                }
+            }
+            else if (!typingOn)
             {
                 if ((DateTime.Now - lastEnter).TotalMilliseconds >= IntervalMs)
                 {
@@ -1458,10 +1515,28 @@ public partial class MainForm : Form
             }
 
             // 每 2 秒后台异步看一眼画面，判断是不是已经挤进去了（0 毫秒阻塞 UI 线程）
-            bool ocrOn = (chkOcr == null || chkOcr.Checked);
-            if (ocrOn && (DateTime.Now - tapOcrAt).TotalSeconds >= 2.0)
+            if (!slotWatchOn)
             {
-                TriggerOcrCheckAsync();
+                bool ocrOn = (chkOcr == null || chkOcr.Checked);
+                if (ocrOn && (DateTime.Now - tapOcrAt).TotalSeconds >= 2.0)
+                {
+                    TriggerOcrCheckAsync();
+                }
+            }
+        }
+        if (!isClosing && Visible && pJoinPanel != null && pJoinPanel.Visible)
+        {
+            double srvPollSec = srvStatusFallbackMode ? 30.0 : 20.0;
+            if ((DateTime.Now - lastSrvStatusAt).TotalSeconds >= srvPollSec)
+                RefreshServerStatusAsync(false);
+            if (srvRoundMap.Count > 0)
+            {
+                long secNow = (long)(System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
+                if (secNow != lastRoundUiSec)
+                {
+                    lastRoundUiSec = secNow;
+                    RefreshSrvRoundCells();
+                }
             }
         }
         RefreshUi(false);
@@ -1636,7 +1711,7 @@ public partial class MainForm : Form
         string txt = "RX 工具箱 " + APP_VERSION;
         if (overlay != null && overlay.Visible) txt += " · 准星开";
         if (timerOverlay != null && timerOverlay.Visible) txt += " · 倒计时开";
-        if (autoOn || typingOn) txt += " · 挤服中";
+        if (autoOn || typingOn) txt += slotWatchOn ? " · 自动进服中" : " · 古法挤服中";
         if (txt.Length > 63) txt = txt.Substring(0, 62) + "…";
         if (txt != lastTrayText)
         {

@@ -145,13 +145,14 @@ public partial class MainForm
         {
             var ep = ResolveEndPoint(host, port, timeoutMs);
             if (ep == null) return false;
-            using (var udp = new UdpClient())
+            using (var udp = new UdpClient(ep.AddressFamily))
             {
                 udp.Client.ReceiveTimeout = timeoutMs;
+                udp.Client.SendTimeout = timeoutMs;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 byte[] req = A2SReq(null);
                 udp.Send(req, req.Length, ep);
-                IPEndPoint from = new IPEndPoint(IPAddress.Any, 0);
+                IPEndPoint from = new IPEndPoint(ep.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
                 byte[] resp = udp.Receive(ref from);
                 long rtt = sw.ElapsedMilliseconds;
                 if (!SameEndPoint(from, ep)) return false;
@@ -163,7 +164,7 @@ public partial class MainForm
                     sw.Restart();
                     byte[] req2 = A2SReq(new byte[] { resp[5], resp[6], resp[7], resp[8] });
                     udp.Send(req2, req2.Length, ep);
-                    from = new IPEndPoint(IPAddress.Any, 0);
+                    from = new IPEndPoint(ep.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
                     resp = udp.Receive(ref from);
                     rtt = sw.ElapsedMilliseconds;
                     if (!SameEndPoint(from, ep)) return false;
@@ -200,6 +201,183 @@ public partial class MainForm
     }
 
 
+    internal const string SERVER_STATUS_API_URL = "https://rx-tools.pages.dev/api/server-status";
+    internal const string SERVER_STATUS_DIRECT_URL = "https://neomio.nigigasaki.live/status.php";
+
+    internal static Dictionary<string, ServerRoundState> FetchServerStatusWithFallback(
+        Func<string, string> httpGet, long nowTicks, out bool usedFallback, out string errLog)
+    {
+        usedFallback = false;
+        errLog = "";
+        if (httpGet == null) return null;
+
+        string primaryErr = "";
+        try
+        {
+            string raw1 = httpGet(SERVER_STATUS_API_URL);
+            var parsed1 = ParseServerStatusJson(raw1, nowTicks);
+            if (parsed1 != null && parsed1.Count > 0) return parsed1;
+            primaryErr = "empty or invalid proxy json";
+        }
+        catch (Exception ex)
+        {
+            primaryErr = ex.Message;
+        }
+
+        // 中转站不可达时，兜底直连源站（按 15 秒桶带查询参数避开本地过期缓存）
+        string fallbackErr = "";
+        try
+        {
+            long bucket = (long)((DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds / 15.0);
+            string directUrl = SERVER_STATUS_DIRECT_URL + "?_=" + bucket;
+            string raw2 = httpGet(directUrl);
+            var parsed2 = ParseServerStatusJson(raw2, nowTicks);
+            if (parsed2 != null && parsed2.Count > 0)
+            {
+                usedFallback = true;
+                errLog = "proxy=" + primaryErr;
+                return parsed2;
+            }
+            fallbackErr = "empty or invalid direct json";
+        }
+        catch (Exception ex2)
+        {
+            fallbackErr = ex2.Message;
+        }
+
+        errLog = "proxy=" + primaryErr + "; direct=" + fallbackErr;
+        return null;
+    }
+
+    internal sealed class ServerRoundState
+    {
+        public string Key = "";
+        public int RoundsLeft = -1;
+        public int RoundTimeLeft = -1;
+        public string RoundPhase = "";
+        public long ServerTime = 0;
+        public long UpdatedAt = 0;
+        public long ReceivedTicks = 0;
+
+        public int GetLiveRemainSec(long nowTicks)
+        {
+            if (RoundTimeLeft < 0) return -1;
+            long sampleAge = (ServerTime > 0 && UpdatedAt > 0) ? Math.Max(0L, ServerTime - UpdatedAt) : 0L;
+            long freq = System.Diagnostics.Stopwatch.Frequency;
+            long elapsedSec = (freq > 0 && nowTicks > ReceivedTicks && ReceivedTicks > 0)
+                ? (long)((nowTicks - ReceivedTicks) / (double)freq)
+                : 0L;
+            if (sampleAge + elapsedSec > 90L) return -1;
+            return (int)Math.Max(0L, (long)RoundTimeLeft - sampleAge - elapsedSec);
+        }
+    }
+
+    static string JsonDictStr(Dictionary<string, object> d, string key)
+    {
+        object v;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return "";
+        var s = v as string;
+        if (s != null) return s;
+        return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+    }
+
+    static long JsonDictLong(Dictionary<string, object> d, string key, long defVal)
+    {
+        object v;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return defVal;
+        try { return Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture); }
+        catch { return defVal; }
+    }
+
+    static int JsonDictInt(Dictionary<string, object> d, string key, int defVal)
+    {
+        object v;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return defVal;
+        try { return Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture); }
+        catch { return defVal; }
+    }
+
+    internal static Dictionary<string, ServerRoundState> ParseServerStatusJson(string json, long nowTicks)
+    {
+        if (string.IsNullOrEmpty(json)) return null;
+        Dictionary<string, object> root;
+        try { root = MiniJson.Parse(json) as Dictionary<string, object>; }
+        catch { return null; }
+        if (root == null) return null;
+
+        object srvObj;
+        if (!root.TryGetValue("servers", out srvObj)) return null;
+        var arr = srvObj as List<object>;
+        if (arr == null) return null;
+
+        long topSrvTime = JsonDictLong(root, "server_time", 0L);
+        var map = new Dictionary<string, ServerRoundState>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < arr.Count && i < 128; i++)
+        {
+            var item = arr[i] as Dictionary<string, object>;
+            if (item == null) continue;
+            string ip = JsonDictStr(item, "ip").Trim();
+            int port = JsonDictInt(item, "port", 0);
+            if (ip.Length == 0 || port < 1 || port > 65535) continue;
+
+            var st = new ServerRoundState();
+            st.Key = ip + ":" + port;
+            st.RoundsLeft = JsonDictInt(item, "rounds_left", -1);
+            st.RoundTimeLeft = JsonDictInt(item, "round_time_left", -1);
+            st.RoundPhase = JsonDictStr(item, "round_phase").Trim();
+            st.ServerTime = topSrvTime;
+            st.UpdatedAt = JsonDictLong(item, "updated_at", topSrvTime);
+            st.ReceivedTicks = nowTicks;
+            map[st.Key] = st;
+        }
+        return map;
+    }
+
+    internal static void MergeServerRoundStates(Dictionary<string, ServerRoundState> currentMap, Dictionary<string, ServerRoundState> incomingMap)
+    {
+        if (currentMap == null || incomingMap == null) return;
+        foreach (KeyValuePair<string, ServerRoundState> kv in incomingMap)
+        {
+            ServerRoundState next = kv.Value;
+            if (next == null) continue;
+            ServerRoundState prev;
+            if (currentMap.TryGetValue(kv.Key, out prev) && prev != null)
+            {
+                // 命中同一份 15 秒边缘缓存（server_time 与 updated_at 未变）时，保留原本地计时起点不跳表
+                if (next.ServerTime > 0 && prev.ServerTime > 0
+                    && next.ServerTime == prev.ServerTime && next.UpdatedAt == prev.UpdatedAt)
+                {
+                    continue;
+                }
+            }
+            currentMap[kv.Key] = next;
+        }
+    }
+
+    internal static string FormatRoundCell(ServerRoundState st, long nowTicks, out int badgeKind)
+    {
+        badgeKind = 0;
+        if (st == null) return "—";
+        string rPrefix = (st.RoundsLeft >= 0) ? ("剩" + st.RoundsLeft + "局 ") : "";
+        int liveSec = st.GetLiveRemainSec(nowTicks);
+        bool isNuke = !string.IsNullOrEmpty(st.RoundPhase) && st.RoundPhase.IndexOf("核弹", StringComparison.Ordinal) >= 0;
+
+        if (liveSec < 0)
+        {
+            if (!string.IsNullOrEmpty(st.RoundPhase)) return rPrefix + st.RoundPhase;
+            return rPrefix.Length > 0 ? rPrefix.Trim() : "—";
+        }
+
+        string mmss = (liveSec / 60).ToString("00") + ":" + (liveSec % 60).ToString("00");
+        if (isNuke)
+        {
+            badgeKind = 2;
+            return rPrefix + "核弹" + mmss;
+        }
+        badgeKind = 1;
+        return rPrefix + mmss;
+    }
+
     static string AddrOf(string entry)
     {
         if (string.IsNullOrEmpty(entry)) return "";
@@ -219,28 +397,68 @@ public partial class MainForm
         if (W < 360) W = 360;
         if (H < 260) H = 260;
 
+        int m = JoinModeIdx;
+        if (btnAuto != null) btnAuto.SetBounds(8, 4, 156, 38);
+        if (lblMode != null) lblMode.SetBounds(168, 13, 56, 22);
+        if (segJoinMode != null) segJoinMode.SetBounds(226, 8, 168, 30);
+        if (btnGuide != null) btnGuide.SetBounds(400, 10, 26, 26);
+        int optW = Math.Max(200, W - 16);
+        if (m == 3)
+        {
+            if (chkOcr != null) chkOcr.SetBounds(434, 12, Math.Max(120, Math.Min(164, W - 440)), 24);
+            if (pnlSlotOpts != null)
+            {
+                pnlSlotOpts.SetBounds(8, 44, optW, 62);
+                if (lblSlotMethod != null)
+                {
+                    lblSlotMethod.Visible = true;
+                    lblSlotMethod.SetBounds(12, 36, Math.Max(160, optW - 24), 20);
+                }
+            }
+        }
+        else
+        {
+            if (lblSpeed != null) lblSpeed.SetBounds(432, 13, 80, 22);
+            if (cmbSpeed != null) cmbSpeed.SetBounds(512, 10, 78, 26);
+            if (chkOcr != null) chkOcr.SetBounds(596, 12, Math.Max(120, Math.Min(164, W - 600)), 24);
+            if (pnlLegacyOpts != null)
+            {
+                pnlLegacyOpts.SetBounds(8, 44, optW, 62);
+                if (lblLegacyHintMini != null)
+                {
+                    bool showMini = (optW >= 540);
+                    lblLegacyHintMini.Visible = showMini;
+                    if (showMini) lblLegacyHintMini.SetBounds(372, 8, optW - 380, 20);
+                }
+                if (lblLegacyWarn != null) lblLegacyWarn.SetBounds(12, 36, Math.Max(160, optW - 24), 20);
+            }
+        }
+
+        int bar2Y = 112;
+        int listTop = 148;
+
         int bx = W - 8;
         if (btnRefreshFav != null)
         {
-            btnRefreshFav.SetBounds(bx - 104, 46, 104, 28);
+            btnRefreshFav.SetBounds(bx - 104, bar2Y, 104, 28);
             bx -= 112;
         }
         if (btnSyncSrv != null)
         {
-            btnSyncSrv.SetBounds(bx - 82, 46, 82, 28);
+            btnSyncSrv.SetBounds(bx - 82, bar2Y, 82, 28);
             bx -= 90;
         }
         if (btnUncheckAll != null)
         {
-            btnUncheckAll.SetBounds(bx - 74, 46, 74, 28);
+            btnUncheckAll.SetBounds(bx - 74, bar2Y, 74, 28);
             bx -= 80;
         }
         if (btnCheckAll != null)
         {
-            btnCheckAll.SetBounds(bx - 64, 46, 64, 28);
+            btnCheckAll.SetBounds(bx - 64, bar2Y, 64, 28);
             bx -= 72;
         }
-        if (lblListHint != null) lblListHint.SetBounds(8, 52, Math.Max(120, bx - 12), 22);
+        if (lblListHint != null) lblListHint.SetBounds(8, bar2Y + 6, Math.Max(120, bx - 12), 22);
 
         int pageW = W + 16;
         LayoutToolBar();
@@ -248,7 +466,7 @@ public partial class MainForm
         int hintH = 42;
         int hintY = H - 6 - hintH;
         int ipY = hintY - 36;
-        if (ipY < 160) ipY = 160;
+        if (ipY < listTop + 80) ipY = listTop + 80;
 
         if (lblJoinHint != null) lblJoinHint.SetBounds(8, hintY, W - 16, hintH);
         if (lblNewIp != null) lblNewIp.SetBounds(8, ipY + 6, 54, 22);
@@ -260,26 +478,27 @@ public partial class MainForm
         if (btnEditFav != null) btnEditFav.SetBounds(594, ipY, 76, 30);
         if (btnDelFav != null) btnDelFav.SetBounds(676, ipY, 88, 30);
 
-        int listBottom = (JoinModeIdx == 0) ? (hintY - 8) : (ipY - 10);
-        int listH = Math.Max(80, listBottom - 80);
-        if (lblTapGuide != null) lblTapGuide.SetBounds(8, 80, W - 16, listH);
-        if (lvSrv != null) lvSrv.SetBounds(8, 80, W - 16, listH);
-        if (lvSrv != null && lvSrv.Columns.Count == 6)
+        int listBottom = (m == 0) ? (hintY - 8) : (ipY - 10);
+        int listH = Math.Max(80, listBottom - listTop);
+        if (lblTapGuide != null) lblTapGuide.SetBounds(8, listTop, W - 16, listH);
+        if (lvSrv != null) lvSrv.SetBounds(8, listTop, W - 16, listH);
+        if (lvSrv != null && lvSrv.Columns.Count == 7)
         {
-            int wAlias = 104, wMap = 132, wPing = 64, wPl = 108, wAddr = 148;
-            int wReal = W - 16 - wAlias - wMap - wPing - wPl - wAddr - 26;
-            if (wReal < 140)
-            {
-                wMap = 100;
-                wAddr = 134;
-                wReal = Math.Max(120, W - 16 - wAlias - wMap - wPing - wPl - wAddr - 26);
-            }
+            bool wide = (W >= 840);
+            int wAlias = wide ? 90 : 84;
+            int wMap = wide ? 104 : 84;
+            int wRound = wide ? 116 : 110;
+            int wPing = 66;
+            int wPl = wide ? 102 : 98;
+            int wAddr = wide ? 158 : 152;
+            int wReal = Math.Max(110, W - 16 - wAlias - wMap - wRound - wPing - wPl - wAddr - 26);
             lvSrv.Columns[0].Width = wAlias;
             lvSrv.Columns[1].Width = wReal;
             lvSrv.Columns[2].Width = wMap;
-            lvSrv.Columns[3].Width = wPing;
-            lvSrv.Columns[4].Width = wPl;
-            lvSrv.Columns[5].Width = wAddr;
+            lvSrv.Columns[3].Width = wRound;
+            lvSrv.Columns[4].Width = wPing;
+            lvSrv.Columns[5].Width = wPl;
+            lvSrv.Columns[6].Width = wAddr;
         }
         else if (lvSrv != null && lvSrv.Columns.Count == 4)
         {
@@ -363,6 +582,7 @@ public partial class MainForm
             it.SubItems.Add("—");
             it.SubItems.Add("—");
             it.SubItems.Add("—");
+            it.SubItems.Add("—");
             it.SubItems.Add(addr);
             it.Tag = addr;
             bool want;
@@ -401,18 +621,18 @@ public partial class MainForm
         string[] parts = favList[i].Split('|');
         string alias = (parts.Length > 1) ? parts[1].Trim() : "";
         string addr = parts[0].Trim();
-        bool isCurrentTarget = typingOn && autoOn && !string.IsNullOrEmpty(currentTargetAddr)
+        bool isCurrentTarget = (typingOn || slotWatchOn) && autoOn && !string.IsNullOrEmpty(currentTargetAddr)
             && string.Equals(addr, currentTargetAddr, StringComparison.OrdinalIgnoreCase);
 
-        string col0 = isCurrentTarget ? ("▶ " + (alias.Length > 0 ? alias : "挤服中")) : alias;
+        string col0 = isCurrentTarget ? ("▶ " + (alias.Length > 0 ? alias : "目标服")) : alias;
         if (it.SubItems[0].Text != col0) it.SubItems[0].Text = col0;
         Color rowBg = IsDark ? Color.FromArgb(13, 17, 23) : Color.White;
         it.BackColor = rowBg;
         it.SubItems[0].BackColor = rowBg;
         it.SubItems[1].BackColor = rowBg;
         it.SubItems[2].BackColor = rowBg;
-        it.SubItems[3].BackColor = rowBg;
-        it.SubItems[5].BackColor = rowBg;
+        it.SubItems[4].BackColor = rowBg;
+        it.SubItems[6].BackColor = rowBg;
         it.SubItems[0].ForeColor = isCurrentTarget
             ? (IsDark ? Color.FromArgb(88, 166, 255) : Color.FromArgb(24, 64, 128))
             : (IsDark ? Color.FromArgb(230, 237, 243) : Color.FromArgb(30, 41, 59));
@@ -428,11 +648,14 @@ public partial class MainForm
         if (it.SubItems[2].Text != mp) it.SubItems[2].Text = mp;
         it.SubItems[2].ForeColor = ThemePalette.TextSecondary;
 
+        // 回合列（状态站中转缓存 + 本地秒推算）
+        ApplySrvRoundSubItem(addr, it, rowBg, System.Diagnostics.Stopwatch.GetTimestamp());
+
         // 延迟列
         int ping = (i < favPing.Length) ? favPing[i] : -1;
         string pingTxt = (ping > 0) ? (ping + "ms") : "—";
-        if (it.SubItems[3].Text != pingTxt) it.SubItems[3].Text = pingTxt;
-        it.SubItems[3].ForeColor = (ping <= 0) ? ThemePalette.TextMuted
+        if (it.SubItems[4].Text != pingTxt) it.SubItems[4].Text = pingTxt;
+        it.SubItems[4].ForeColor = (ping <= 0) ? ThemePalette.TextMuted
             : (ping < 65 ? ThemePalette.Success : (ping < 140 ? ThemePalette.Warning : ThemePalette.Danger));
 
         string txt;
@@ -472,14 +695,119 @@ public partial class MainForm
             }
             boldCount = true;
         }
-        if (it.SubItems[4].Text != txt) it.SubItems[4].Text = txt;
-        it.SubItems[4].ForeColor = fg;
-        it.SubItems[4].BackColor = bg;
-        it.SubItems[4].Tag = capTag;
-        it.SubItems[4].Font = TrackFont("Microsoft YaHei UI", 9f, boldCount ? FontStyle.Bold : FontStyle.Regular);
+        if (it.SubItems[5].Text != txt) it.SubItems[5].Text = txt;
+        it.SubItems[5].ForeColor = fg;
+        it.SubItems[5].BackColor = bg;
+        it.SubItems[5].Tag = capTag;
+        it.SubItems[5].Font = TrackFont("Microsoft YaHei UI", 9f, boldCount ? FontStyle.Bold : FontStyle.Regular);
 
-        it.SubItems[5].ForeColor = IsDark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(100, 116, 139);
+        it.SubItems[6].ForeColor = IsDark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(100, 116, 139);
         if (lvSrv.IsHandleCreated) lvSrv.Invalidate(it.Bounds);
+    }
+
+    bool ApplySrvRoundSubItem(string addr, ListViewItem it, Color rowBg, long nowTicks)
+    {
+        if (it == null || it.SubItems.Count < 4) return false;
+        ServerRoundState st = null;
+        if (!string.IsNullOrEmpty(addr)) srvRoundMap.TryGetValue(addr, out st);
+        int kind;
+        string rtxt = FormatRoundCell(st, nowTicks, out kind);
+        Color rfg = ThemePalette.TextMuted;
+        Color rbg = rowBg;
+        bool rbold = false;
+        if (kind == 1)
+        {
+            rfg = IsDark ? Color.FromArgb(125, 190, 255) : Color.FromArgb(24, 78, 148);
+        }
+        else if (kind == 2)
+        {
+            rfg = IsDark ? Color.FromArgb(253, 186, 116) : Color.FromArgb(194, 65, 12);
+            rbg = IsDark ? Color.FromArgb(72, 34, 24) : Color.FromArgb(255, 237, 213);
+            rbold = true;
+        }
+
+        var sub = it.SubItems[3];
+        bool changed = (sub.Text != rtxt) || (sub.BackColor != rbg) || (sub.ForeColor != rfg);
+        if (sub.Text != rtxt) sub.Text = rtxt;
+        sub.ForeColor = rfg;
+        sub.BackColor = rbg;
+        sub.Font = TrackFont("Microsoft YaHei UI", 8.8f, rbold ? FontStyle.Bold : FontStyle.Regular);
+        return changed;
+    }
+
+    void RefreshSrvRoundCells()
+    {
+        if (lvSrv == null || lvSrv.Items.Count == 0) return;
+        Color rowBg = IsDark ? Color.FromArgb(13, 17, 23) : Color.White;
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (int i = 0; i < lvSrv.Items.Count; i++)
+        {
+            ListViewItem it = lvSrv.Items[i];
+            string addr = Convert.ToString(it.Tag) ?? "";
+            if (ApplySrvRoundSubItem(addr, it, rowBg, nowTicks) && lvSrv.IsHandleCreated)
+            {
+                try
+                {
+                    if (it.SubItems.Count > 3) lvSrv.Invalidate(it.SubItems[3].Bounds);
+                }
+                catch { }
+            }
+        }
+    }
+
+    void RefreshServerStatusAsync(bool force)
+    {
+        DateTime now = DateTime.Now;
+        if (!force && srvStatusBackoffUntil > now) return;
+        if (force && lastSrvStatusAt != DateTime.MinValue && (now - lastSrvStatusAt).TotalSeconds < 5.0) return;
+        double minIntervalSec = srvStatusFallbackMode ? 30.0 : 20.0;
+        if (!force && lastSrvStatusAt != DateTime.MinValue && (now - lastSrvStatusAt).TotalSeconds < minIntervalSec) return;
+        if (Interlocked.CompareExchange(ref srvStatusBusy, 1, 0) != 0) return;
+
+        lastSrvStatusAt = now;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            Dictionary<string, ServerRoundState> parsed = null;
+            bool usedFallback = false;
+            string errMsg = null;
+            try
+            {
+                long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                parsed = FetchServerStatusWithFallback(
+                    delegate(string targetUrl) { return HttpGetStatusText(targetUrl, 4500); },
+                    nowTicks, out usedFallback, out errMsg);
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+            }
+
+            if (isClosing || IsDisposed)
+            {
+                Interlocked.Exchange(ref srvStatusBusy, 0);
+                return;
+            }
+
+            SafeBeginInvoke(delegate
+            {
+                Interlocked.Exchange(ref srvStatusBusy, 0);
+                if (parsed == null)
+                {
+                    srvStatusBackoffUntil = DateTime.Now.AddSeconds(30);
+                    Native.Log("srv status failed: " + (errMsg ?? "empty"));
+                    return;
+                }
+                srvStatusBackoffUntil = DateTime.MinValue;
+                if (usedFallback && !srvStatusFallbackMode)
+                    Native.Log("srv status fallback to direct (" + errMsg + ")");
+                else if (!usedFallback && srvStatusFallbackMode)
+                    Native.Log("srv status recovered to proxy");
+                srvStatusFallbackMode = usedFallback;
+                MergeServerRoundStates(srvRoundMap, parsed);
+                RefreshSrvRoundCells();
+                UpdateJoinHint();
+            });
+        });
     }
 
     void RefreshActiveTargetRowHighlight()
@@ -532,11 +860,25 @@ public partial class MainForm
             }
             else if (col == 3)
             {
+                ServerRoundState sa = null, sb = null;
+                srvRoundMap.TryGetValue(AddrOf(favList[a]), out sa);
+                srvRoundMap.TryGetValue(AddrOf(favList[b]), out sb);
+                long nowT = System.Diagnostics.Stopwatch.GetTimestamp();
+                int la = (sa != null) ? sa.GetLiveRemainSec(nowT) : -1;
+                int lb = (sb != null) ? sb.GetLiveRemainSec(nowT) : -1;
+                int ra = (la >= 0) ? 0 : (sa != null ? 1 : 2);
+                int rb = (lb >= 0) ? 0 : (sb != null ? 1 : 2);
+                if (ra != rb) cmp = ra - rb;
+                else if (la != lb) cmp = la.CompareTo(lb);
+                else cmp = ((sa != null && sa.RoundsLeft >= 0) ? sa.RoundsLeft : 999).CompareTo((sb != null && sb.RoundsLeft >= 0) ? sb.RoundsLeft : 999);
+            }
+            else if (col == 4)
+            {
                 int pa = (a < favPing.Length && favPing[a] > 0) ? favPing[a] : int.MaxValue;
                 int pb = (b < favPing.Length && favPing[b] > 0) ? favPing[b] : int.MaxValue;
                 cmp = pa.CompareTo(pb);
             }
-            else if (col == 4)
+            else if (col == 5)
             {
                 // 按空位优先级排序：有空位(0) < 满员(1) < 未查/失败(2)
                 int rankA = (favCount[a] >= 0 && favMax[a] > 0) ? (favCount[a] < favMax[a] ? 0 : 1) : 2;
@@ -590,6 +932,7 @@ public partial class MainForm
             it.SubItems.Add("—");
             it.SubItems.Add("—");
             it.SubItems.Add("—");
+            it.SubItems.Add("—");
             it.SubItems.Add(addr);
             it.Tag = addr;
             it.Checked = !checks.ContainsKey(addr) || checks[addr];
@@ -623,18 +966,54 @@ public partial class MainForm
             bool full = favMax[ix] > 0 && favCount[ix] >= favMax[ix];
             selTxt += string.Format("　在线 {0}/{1} {2}", favCount[ix], favMax[ix], full ? "[满员]" : "[有空位]");
         }
+        ServerRoundState selRound = null;
+        if (a.Length > 0 && srvRoundMap.TryGetValue(a, out selRound) && selRound != null)
+        {
+            int rk;
+            string rs = FormatRoundCell(selRound, System.Diagnostics.Stopwatch.GetTimestamp(), out rk);
+            if (!string.IsNullOrEmpty(rs) && rs != "—")
+                selTxt += "　回合：" + rs;
+        }
         int nchk = 0;
         if (lvSrv != null) for (int i = 0; i < lvSrv.Items.Count; i++) if (lvSrv.Items[i].Checked) nchk++;
         int total = (lvSrv == null) ? 0 : lvSrv.Items.Count;
         string mode;
         int m = JoinModeIdx;
-        if (m == 0) mode = "手动档：在游戏内点击连接后，按 " + KeyName(2) + " 自动连按回车";
-        else if (m == 2) mode = "收藏轮询：在勾选的服务器之间轮流发送 connect，满员时自动切换下一台";
-        else mode = "单一 IP：只重试列表中选中的这台服务器";
+        if (m == 3)
+        {
+            string vipTxt = (slotHasVip == 1) ? "有 VIP（剩 ≥1 空位即进）" : "无 VIP（避开 8 预留位，需 >8 空位）";
+            string pollTxt = (SlotPollMsFromIndex(slotPollIdx) / 1000) + " 秒查一次";
+            string afterTxt = (slotAfterMode == 1) ? "失败后 35 秒重试" : "触发后停止";
+            if (autoOn && slotWatchOn)
+            {
+                long secElapsed = Math.Max(0, (long)((System.Diagnostics.Stopwatch.GetTimestamp() - slotWatchStartedTicks) / (double)System.Diagnostics.Stopwatch.Frequency));
+                TimeSpan ts = TimeSpan.FromSeconds(secElapsed);
+                string durStr = string.Format("{0:00}:{1:00}:{2:00}", (int)ts.TotalHours, ts.Minutes, ts.Seconds);
+                int tCount = (targets == null) ? 0 : targets.Count;
+                int remCd = SlotWatchCooldownRemainSec();
+                string stTxt = (remCd > 0)
+                    ? ("冷却保护 " + remCd + "s · " + slotWatchLastEvent)
+                    : (string.IsNullOrEmpty(slotWatchLastEvent) ? "后台等空位中…" : slotWatchLastEvent);
+                lblJoinHint.Text = string.Format(
+                    "自动进服中 {0} · 监听 {1} 服 · 第 {2} 轮（正常 {3} / 超时 {4}）\r\n状态：{5}　｜　{6} · {7}",
+                    durStr, tCount, slotWatchRounds, slotWatchOkCount, slotWatchFailCount,
+                    stTxt, vipTxt, afterTxt);
+                return;
+            }
+            lblJoinHint.Text = string.Format(
+                "已勾选 {0} / {1} 个服　｜　{2} · 每 {3} · {4}\r\n满员期间只在后台查人数、不发连接请求，不会触发 30 秒冷却；空位达标后走 Steam 后台直连",
+                nchk, total, vipTxt, pollTxt, afterTxt);
+            if (lblListHint != null && total == 0)
+                lblListHint.Text = "列表为空：请在下方填写 IP:端口 后点击“★ 加入收藏”，或复制地址后点击“粘贴加服”";
+            return;
+        }
+        if (m == 0) mode = "古法挤服 · 连按回车：在游戏内点“连接”保持满员弹窗，切回游戏按 " + KeyName(2) + " 自动回车重连";
+        else if (m == 2) mode = "古法挤服 · 多服轮询：在游戏内按 ~ 开控制台再按 " + KeyName(2) + "，按顺序向勾选服发 connect";
+        else mode = "古法挤服 · 单一 IP：在游戏内按 ~ 开控制台再按 " + KeyName(2) + "，连续向选中服发 connect";
         int nsel = (lvSrv == null) ? 0 : lvSrv.SelectedItems.Count;
         string multi = (nsel > 1) ? ("（已选 " + nsel + " 行，单一 IP 将使用当前焦点行）") : "";
         lblJoinHint.Text = string.Format(
-            "单一 IP 目标：{0}{1}　｜　参与轮询：已勾选 {2} / {3} 个\r\n{4}",
+            "选中目标：{0}{1}　｜　多服已勾 {2} / {3} 个\r\n{4}",
             selTxt, multi, nchk, total, mode);
         if (lblListHint != null && total == 0 && m != 0)
             lblListHint.Text = "列表为空：请在下方填写 IP:端口 后点击“★ 加入收藏”，或复制地址后点击“粘贴加服”";
@@ -670,6 +1049,8 @@ public partial class MainForm
             return;
         }
         if (favPending > 0) return;
+
+        RefreshServerStatusAsync(true);
 
         int myVer = Interlocked.Increment(ref favVersion);
         favPending = favList.Length;

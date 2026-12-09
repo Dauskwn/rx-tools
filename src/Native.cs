@@ -60,6 +60,7 @@ public static class Native
     [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
     [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint mapType);
 
     // ===== 输入法切换（避免中文输入法吞键）=====
@@ -684,6 +685,89 @@ public static class Native
 
     [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")]
     public static extern void CopyMemory(IntPtr dest, IntPtr src, UIntPtr count);
+
+    static bool HasNonBlackPixel(Bitmap bmp)
+    {
+        if (bmp == null || bmp.Width <= 0 || bmp.Height <= 0) return false;
+        var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+        var bd = bmp.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            int cols = 16, rows = 12;
+            for (int ry = 1; ry < rows; ry++)
+            {
+                int y = bmp.Height * ry / rows;
+                IntPtr rowPtr = new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride);
+                for (int rx = 1; rx < cols; rx++)
+                {
+                    int x = bmp.Width * rx / cols;
+                    int argb = Marshal.ReadInt32(rowPtr, x * 4);
+                    int r = (argb >> 16) & 0xFF;
+                    int g = (argb >> 8) & 0xFF;
+                    int b = argb & 0xFF;
+                    if (r > 6 || g > 6 || b > 6) return true;
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            bmp.UnlockBits(bd);
+        }
+    }
+
+    public static Bitmap CaptureWindowBitmap(IntPtr hwnd, out string method)
+    {
+        method = "none";
+        if (hwnd == IntPtr.Zero) return null;
+        if (IsIconic(hwnd)) { method = "minimized"; return null; }
+
+        RECT r;
+        if (!GetWindowRect(hwnd, out r)) { method = "rect_fail"; return null; }
+        int w = r.R - r.L, h = r.B - r.T;
+        if (w < 400 || h < 300) { method = "too_small"; return null; }
+
+        bool isFg = (GetForegroundWindow() == hwnd);
+        Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            bool pwOk = false;
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Black);
+                IntPtr hdc = g.GetHdc();
+                try
+                {
+                    pwOk = PrintWindow(hwnd, hdc, 2 /* PW_RENDERFULLCONTENT */);
+                }
+                finally
+                {
+                    g.ReleaseHdc(hdc);
+                }
+            }
+            if (pwOk && HasNonBlackPixel(bmp))
+            {
+                method = isFg ? "printwindow_fg" : "printwindow_bg";
+                return bmp;
+            }
+            if (isFg)
+            {
+                using (var g = Graphics.FromImage(bmp))
+                    g.CopyFromScreen(r.L, r.T, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                method = "screen_fallback";
+                return bmp;
+            }
+            method = pwOk ? "pw_blank" : "pw_fail";
+            bmp.Dispose();
+            return null;
+        }
+        catch
+        {
+            bmp.Dispose();
+            method = "exception";
+            return null;
+        }
+    }
 }
 
 [ComImport]

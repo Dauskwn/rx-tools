@@ -229,7 +229,7 @@ public partial class MainForm
         if (lblToolPageTip != null)
         {
             if (targetPage == joinNavPage)
-                lblToolPageTip.Text = "A2S 状态探测与自动挤服 · 支持手动档 / 单一 IP / 收藏轮询（OCR 自动停）";
+                lblToolPageTip.Text = "实时查看人数与回合 · 推荐「自动进服」后台蹲位（防 30s 冷却）";
             else if (targetPage == crossNavPage)
                 lblToolPageTip.Text = "桌面置顶透明准星 · 支持矢量调节与导入/粘贴自定义准星图";
             else if (targetPage == timerNavPage)
@@ -269,7 +269,7 @@ public partial class MainForm
         lblHeaderTitle.Text = title;
 
         if (activeNavKey == "join")
-            lblHeaderSub.Text = "已收藏 " + favList.Length + " 个服务器 · 支持 A2S 探测与自动挤服";
+            lblHeaderSub.Text = "已收藏 " + favList.Length + " 个服务器 · 实时人数探测与后台自动进服";
         else if (activeNavKey == "cross")
             lblHeaderSub.Text = "当前样式：" + Overlay.Styles[overlay.StyleIndex] + " · " + Overlay.ColorNames[overlay.ColorIndex];
         else if (activeNavKey == "timer")
@@ -322,14 +322,30 @@ public partial class MainForm
         {
             if (autoOn)
             {
-                pJoin.Text = typingOn ? "挤服：粘贴连接中" : "挤服：回车连点中";
-                pJoin.DotColor = ThemePalette.Danger;
+                if (slotWatchOn)
+                {
+                    bool inCd = (slotWatchCooldownUntilTicks > 0);
+                    pJoin.Text = inCd ? "自动进服：冷却保护" : "自动进服：蹲位中";
+                    pJoin.DotColor = inCd ? ThemePalette.Warning : ThemePalette.Accent;
+                }
+                else
+                {
+                    pJoin.Text = typingOn ? "古法挤服：发送中" : "古法挤服：回车中";
+                    pJoin.DotColor = ThemePalette.Danger;
+                }
             }
             else
             {
                 int m = JoinModeIdx;
-                string mn = (m == 0) ? "手动档" : (m == 2 ? "收藏轮询" : "单一IP");
-                pJoin.Text = "挤服：" + mn + " · " + IntervalMs + "ms";
+                if (m == 3)
+                {
+                    pJoin.Text = "自动进服：" + (slotHasVip == 1 ? "有VIP" : "无VIP");
+                }
+                else
+                {
+                    string mn = (m == 0) ? "连按回车" : (m == 2 ? "多服轮询" : "单一IP");
+                    pJoin.Text = "古法挤服：" + mn;
+                }
                 pJoin.DotColor = ThemePalette.TextMuted;
             }
         }

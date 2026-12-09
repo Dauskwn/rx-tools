@@ -152,15 +152,34 @@ public partial class MainForm
         return Path.Combine(GetCustomImagesDir(), "cache");
     }
 
-    string ResolveLocalImagePath(string storedPath)
+    internal static string ResolveLocalImagePathUnder(string baseDir, string storedPath)
     {
+        if (string.IsNullOrEmpty(baseDir)) return "";
         string p = (storedPath ?? "").Trim();
         if (p.Length == 0) return "";
-        if (Path.IsPathRooted(p)) return p;
+        if (p.StartsWith("\\\\", StringComparison.Ordinal) || p.StartsWith("//", StringComparison.Ordinal))
+            return "";
+        try
+        {
+            string imgRoot = Path.GetFullPath(Path.Combine(baseDir, "custom-images"));
+            if (!imgRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+                imgRoot += Path.DirectorySeparatorChar;
+            string candidate = Path.IsPathRooted(p)
+                ? Path.GetFullPath(p)
+                : Path.GetFullPath(Path.Combine(baseDir, p));
+            if (!candidate.StartsWith(imgRoot, StringComparison.OrdinalIgnoreCase))
+                return "";
+            return candidate;
+        }
+        catch { return ""; }
+    }
+
+    string ResolveLocalImagePath(string storedPath)
+    {
         string baseDir = !string.IsNullOrEmpty(dataRootDir)
             ? dataRootDir
             : Path.GetDirectoryName(Application.ExecutablePath);
-        return Path.GetFullPath(Path.Combine(baseDir ?? "", p));
+        return ResolveLocalImagePathUnder(baseDir ?? "", storedPath);
     }
 
     static string HashUrlKey16(string url)
@@ -396,39 +415,118 @@ public partial class MainForm
         return false;
     }
 
+    internal static bool IsPrivateOrLoopbackIp(IPAddress ip)
+    {
+        if (ip == null) return true;
+        try { if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4(); } catch { }
+        if (IPAddress.IsLoopback(ip)) return true;
+        byte[] b = ip.GetAddressBytes();
+        if (ip.AddressFamily == AddressFamily.InterNetwork && b.Length == 4)
+        {
+            if (b[0] == 0 || b[0] == 10 || b[0] == 127) return true;
+            if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
+            if (b[0] == 169 && b[1] == 254) return true;
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+            if (b[0] == 192 && b[1] == 168) return true;
+            if (b[0] >= 224) return true;
+            return false;
+        }
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6 && b.Length == 16)
+        {
+            if (ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6None)
+                || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast)
+                return true;
+            if ((b[0] & 0xFE) == 0xFC) return true;
+            return false;
+        }
+        return true;
+    }
+
+    internal static bool IsSafeRemoteImageUrl(string url)
+    {
+        if (string.IsNullOrEmpty(url)) return false;
+        Uri uri;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out uri)) return false;
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+        if (uri.IsLoopback) return false;
+        string host = (uri.DnsSafeHost ?? "").Trim().ToLowerInvariant();
+        if (host.Length == 0 || host == "localhost"
+            || host.EndsWith(".local", StringComparison.Ordinal)
+            || host.EndsWith(".internal", StringComparison.Ordinal))
+            return false;
+        IPAddress literalIp;
+        if (IPAddress.TryParse(host, out literalIp) && IsPrivateOrLoopbackIp(literalIp))
+            return false;
+        return true;
+    }
+
     static byte[] DownloadRemoteImageBytes(string url)
     {
-        if (string.IsNullOrEmpty(url)) return null;
-        string u = url.Trim();
-        if (!u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-            return null;
-        var req = (HttpWebRequest)WebRequest.Create(u);
-        req.Method = "GET";
-        req.Timeout = 8000;
-        req.ReadWriteTimeout = 8000;
-        req.UserAgent = "Mozilla/5.0";
-        using (var resp = (HttpWebResponse)req.GetResponse())
-        using (var st = resp.GetResponseStream())
-        using (var ms = new MemoryStream())
+        string currentUrl = (url ?? "").Trim();
+        for (int hop = 0; hop <= 3; hop++)
         {
-            if (st == null) return null;
-            byte[] buf = new byte[16384];
-            int total = 0;
-            int n;
-            while ((n = st.Read(buf, 0, buf.Length)) > 0)
+            if (!IsSafeRemoteImageUrl(currentUrl))
+                throw new InvalidOperationException("仅支持公网 https:// 图片直链");
+
+            Uri curUri = new Uri(currentUrl);
+            IPAddress literalIp;
+            if (!IPAddress.TryParse(curUri.DnsSafeHost, out literalIp))
             {
-                total += n;
-                if (total > 8 * 1024 * 1024) throw new Exception("图片体积超过 8 MB 限制");
-                ms.Write(buf, 0, n);
+                IPAddress[] addrs = Dns.GetHostAddresses(curUri.DnsSafeHost);
+                if (addrs == null || addrs.Length == 0)
+                    throw new InvalidOperationException("无法解析图片域名");
+                for (int ai = 0; ai < addrs.Length; ai++)
+                {
+                    if (IsPrivateOrLoopbackIp(addrs[ai]))
+                        throw new InvalidOperationException("禁止访问内网或回环地址的图片链接");
+                }
             }
-            byte[] raw = ms.ToArray();
-            using (var vms = new MemoryStream(raw))
-            using (var test = Image.FromStream(vms))
+
+            var req = (HttpWebRequest)WebRequest.Create(currentUrl);
+            req.Method = "GET";
+            req.AllowAutoRedirect = false;
+            req.Timeout = 8000;
+            req.ReadWriteTimeout = 8000;
+            req.UserAgent = "Mozilla/5.0";
+            using (var resp = (HttpWebResponse)req.GetResponse())
             {
-                if (test.Width <= 0 || test.Height <= 0) return null;
+                int code = (int)resp.StatusCode;
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)
+                {
+                    string loc = resp.Headers["Location"];
+                    if (string.IsNullOrEmpty(loc)) return null;
+                    Uri nextUri;
+                    if (!Uri.TryCreate(curUri, loc, out nextUri)) return null;
+                    currentUrl = nextUri.AbsoluteUri;
+                    continue;
+                }
+                if (resp.ContentLength > 8 * 1024 * 1024)
+                    throw new Exception("图片体积超过 8 MB 限制");
+
+                using (var st = resp.GetResponseStream())
+                using (var ms = new MemoryStream())
+                {
+                    if (st == null) return null;
+                    byte[] buf = new byte[16384];
+                    int total = 0;
+                    int n;
+                    while ((n = st.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        total += n;
+                        if (total > 8 * 1024 * 1024) throw new Exception("图片体积超过 8 MB 限制");
+                        ms.Write(buf, 0, n);
+                    }
+                    byte[] raw = ms.ToArray();
+                    using (var vms = new MemoryStream(raw))
+                    using (var test = Image.FromStream(vms))
+                    {
+                        if (test.Width <= 0 || test.Height <= 0) return null;
+                    }
+                    return raw;
+                }
             }
-            return raw;
         }
+        throw new InvalidOperationException("图片重定向次数过多");
     }
 
     internal const string PICUI_UPLOAD_API = "https://picui.cn/api/v1/upload";

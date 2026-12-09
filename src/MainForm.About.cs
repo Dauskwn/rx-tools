@@ -22,6 +22,11 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.8.3|2026-12-10|" +
+            "挤服助手重磅升级为「自动进服（默认）」与「古法挤服」双模式（防服务器 30 秒挤服冷却）：自动进服在满员期间只在后台查询人数、零发包不踩冷却，空位达标后走 Steam 后台直连（不占键鼠与剪贴板）；支持设置账号有无 VIP（默认有 VIP ≥1 空位即进，无 VIP 自动避开 8 个预留位）、检测频率（1/2/3 秒）与触发进服后策略（停止 / 失败后重试）并持久保存~" +
+            "选择「失败后重试」即内置强绑定后台识屏防误踢（GMod 可挂后台切别的窗口遮挡，保持不最小化即可在冷却期后台抓帧识别「正在加载插件」自动停止或确认满人后 35 秒重试）；原连按回车 / 单一 IP / 多服轮询整合进「古法挤服」~" +
+            "服务器列表新增「回合」列并支持排序：实时展示剩余回合与回合剩余时间（核弹倒计时高亮显示），采用 15 秒共享缓存中转并支持异常直连兜底；同步拓宽地址列避免端口号截断~" +
+            "安全链路加固：严格收紧更新跳转与 R2 图床上传安全校验、本地/远程图片路径防穿越与 SSRF 拦截，以及自更新重启前 SHA256 二次复核（玩家版自检增至 59 项）",
         "1.8.2|2026-12-08|" +
             "新增「自定义按键（按键宏）」独立页面：支持自由组合触发键与最多 6 个目标按键，提供切换按住 / 切换连发 / 瞬时组合三种模式，内置 = 键自动奔跑（W + Shift）等预设，并支持切出游戏、按 S、关闭热键及退出时自动松键防卡键~" +
             "「自定义文案」更名为「自定义复制」并新增图片与 GIF 快捷发送：支持静态图本地 Ctrl+V 直发、GIF 动图自动分流免费图床直链（2 MB 以内走 PICUI，2~10 MB 走 RX 图床并支持凭本地凭证销毁云端原图退配额）、弹窗直接 Ctrl+V / 拖入与「?」原理解释，首次更新内置两张样例图片（删后不复活）~" +
@@ -314,7 +319,7 @@ public partial class MainForm
 
         AddAboutText(host, "使用范围", x + 2, y, w - 4, fSmall, Color.FromArgb(110, 122, 140), 20);
         y += 22;
-        y = AddAboutPara(host, "适用于 Garry's Mod 游戏玩家日常游玩与对局辅助（倒计时内置标准预设适配 Breach 玩法，支持自由修改与新建）。",
+        y = AddAboutPara(host, "适用于 Garry's Mod 玩家日常游玩与对局辅助（倒计时内置标准预设适配 Breach 玩法，可自由修改新建）。",
             x + 2, y, w - 14, fBody, cBody);
 
         AddAboutText(host, "用途", x + 2, y, w - 4, fSmall, Color.FromArgb(110, 122, 140), 20);
@@ -497,10 +502,19 @@ public partial class MainForm
 
     static byte[] StreamHttpBytes(string url, int timeoutMs, string ua, bool useProxy, int maxBytes)
     {
+        return StreamHttpBytesCore(url, timeoutMs, ua, useProxy, maxBytes, null);
+    }
+
+    static byte[] StreamHttpBytesCore(string url, int timeoutMs, string ua, bool useProxy, int maxBytes,
+        Func<string, string, bool> targetValidator)
+    {
         string currentUrl = url;
         for (int hop = 0; hop <= MAX_UPDATE_REDIRECTS; hop++)
         {
-            if (!IsAllowedRedirectTarget(url, currentUrl))
+            bool allowed = (targetValidator != null)
+                ? targetValidator(url, currentUrl)
+                : IsAllowedRedirectTarget(url, currentUrl);
+            if (!allowed)
                 throw new InvalidOperationException("请求跳转目标不符合 HTTPS 安全策略");
 
             var req = CreateHttpRequest(currentUrl, timeoutMs, ua, useProxy);
@@ -543,6 +557,24 @@ public partial class MainForm
         throw new InvalidOperationException("HTTP 跳转次数过多");
     }
 
+    internal static string HttpGetStatusText(string url, int timeoutMs)
+    {
+        string ua = "RXToolbox/" + APP_VERSION_NUM;
+        byte[] raw;
+        try
+        {
+            raw = StreamHttpBytesCore(url, timeoutMs, ua, true, 512 * 1024, IsAllowedServerStatusUrl);
+        }
+        catch (WebException we)
+        {
+            if (we.Status == WebExceptionStatus.ProtocolError) throw;
+            raw = StreamHttpBytesCore(url, timeoutMs, ua, false, 512 * 1024, IsAllowedServerStatusUrl);
+        }
+        using (var ms = new MemoryStream(raw))
+        using (var sr = new StreamReader(ms, Encoding.UTF8, true))
+            return sr.ReadToEnd();
+    }
+
     internal static byte[] HttpGetBytesWithFallback(string url, int timeoutMs, string ua, int maxBytes)
     {
         try
@@ -571,10 +603,22 @@ public partial class MainForm
 
     internal static string JsonField(string json, string key)
     {
-        if (string.IsNullOrEmpty(json)) return "";
-        Match m = Regex.Match(json, "\"" + key + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
-        if (!m.Success) return "";
-        return JsonUnesc(m.Groups[1].Value);
+        if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(key)) return "";
+        try
+        {
+            var dict = MiniJson.Parse(json) as Dictionary<string, object>;
+            if (dict == null) return "";
+            object val;
+            if (!dict.TryGetValue(key, out val) || val == null) return "";
+            var s = val as string;
+            if (s != null) return s;
+            if (val is bool) return ((bool)val) ? "true" : "false";
+            return Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     internal static int CompareVersion(string a, string b)
@@ -607,21 +651,59 @@ public partial class MainForm
         return u.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
     }
 
-    // 允许 https://，以及本机回环调试端口 http://127.0.0.1 / localhost / [::1]；严禁非本机明文 http://
+    // 允许白名单内的 https:// 官方域名；仅在 --dev 调试模式（或显式 allowLoopback=true）时放行本机回环 http://
     internal static bool IsAllowedUpdateUrl(string u)
     {
-        if (IsHttpsUrl(u)) return true;
-        if (!IsHttpUrl(u)) return false;
+        return IsAllowedUpdateUrl(u, Program.IsDev);
+    }
+
+    internal static bool IsAllowedUpdateUrl(string u, bool allowLoopback)
+    {
+        if (string.IsNullOrEmpty(u)) return false;
         Uri uri;
-        if (Uri.TryCreate(u, UriKind.Absolute, out uri))
-            return string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) && uri.IsLoopback;
+        if (!Uri.TryCreate(u.Trim(), UriKind.Absolute, out uri)) return false;
+        if (string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+        {
+            string h = (uri.Host ?? "").ToLowerInvariant();
+            return h == "rx-tools.pages.dev"
+                || h == "github.com"
+                || h == "objects.githubusercontent.com"
+                || h == "release-assets.githubusercontent.com";
+        }
+        if (allowLoopback && string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
+            return uri.IsLoopback;
         return false;
     }
 
     internal static bool IsAllowedRedirectTarget(string initialUrl, string targetUrl)
     {
-        if (IsHttpsUrl(initialUrl)) return IsHttpsUrl(targetUrl);
-        return IsAllowedUpdateUrl(targetUrl);
+        return IsAllowedRedirectTarget(initialUrl, targetUrl, Program.IsDev);
+    }
+
+    internal static bool IsAllowedRedirectTarget(string initialUrl, string targetUrl, bool allowLoopback)
+    {
+        if (IsHttpsUrl(initialUrl)) return IsHttpsUrl(targetUrl) && IsAllowedUpdateUrl(targetUrl, false);
+        return IsAllowedUpdateUrl(targetUrl, allowLoopback);
+    }
+
+    internal static bool IsAllowedServerStatusUrl(string initialUrl, string targetUrl)
+    {
+        Uri uInit, uTarget;
+        if (!Uri.TryCreate((initialUrl ?? "").Trim(), UriKind.Absolute, out uInit)) return false;
+        if (!Uri.TryCreate((targetUrl ?? "").Trim(), UriKind.Absolute, out uTarget)) return false;
+        if (!string.Equals(uInit.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(uTarget.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+
+        string hInit = (uInit.Host ?? "").ToLowerInvariant();
+        string hTarget = (uTarget.Host ?? "").ToLowerInvariant();
+        if (hInit != hTarget) return false;
+
+        string pTarget = uTarget.AbsolutePath ?? "";
+        if (hTarget == "rx-tools.pages.dev")
+            return string.Equals(pTarget, "/api/server-status", StringComparison.OrdinalIgnoreCase);
+        if (hTarget == "neomio.nigigasaki.live")
+            return string.Equals(pTarget, "/status.php", StringComparison.OrdinalIgnoreCase);
+        return false;
     }
 
     static void StreamHttpDownload(string url, string dest, bool useProxy, Action<int> onPercent)
@@ -1108,6 +1190,19 @@ public partial class MainForm
                     SetUpdState("原地替换失败：" + swapErr + "，已保留原程序，改为打开浏览器下载", Color.FromArgb(184, 88, 44));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = true;
                     if (!TryOpenHttpUrl(u)) ShowUpdateHelp();
+                    return;
+                }
+
+                string placedExeSha = "";
+                try { placedExeSha = Sha256File(exePath); } catch { placedExeSha = ""; }
+                bool placedIntegrityOk = !string.IsNullOrEmpty(sha)
+                    && string.Equals(placedExeSha, sha, StringComparison.OrdinalIgnoreCase);
+                if (!placedIntegrityOk)
+                {
+                    RollbackSelfUpdateFiles(exePath, oldExeUsed, updExe, "", "", "");
+                    TryDeleteFile(updExe, 1);
+                    SetUpdState("启动前校验失败（文件可能已被外部修改），已恢复旧版本", Color.FromArgb(184, 88, 44));
+                    if (btnUpdOpen != null) btnUpdOpen.Enabled = true;
                     return;
                 }
 

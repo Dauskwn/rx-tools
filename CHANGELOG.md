@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.8.3（2026-12-10）
+
+### 新增与优化
+- **「自动进服（默认）」防 30 秒挤服冷却模式**：满员期间仅查人数绝不发连接命令，空位达标后走 Steam 后台直连进服（不占键鼠也不改剪贴板）；支持配置 `账号`（默认有 VIP 有空位即进，无 VIP 避开固定 8 个预留位）、`检测频率`（1/2/3 秒）与 `触发进服后`（停止 / 失败后重试）并持久保存至 `settings.ini`（[MainForm.JoinAndOcr.cs](src/MainForm.JoinAndOcr.cs) / [MainForm.Core.cs](src/MainForm.Core.cs)）。
+- **「失败后重试」内置强绑定后台识屏防误踢**：GMod 可放后台切窗遮挡（建议保持不最小化），冷却期自动每 2 秒后台抓帧识别加载或满人弹窗，确认进服即停；原连按回车 / 单一 IP / 多服轮询整合归入「古法挤服」并保留独立 `进服后自动停` 开关（[Native.cs](src/Native.cs) / [MainForm.JoinAndOcr.cs](src/MainForm.JoinAndOcr.cs)）。
+- **服务器列表新增「回合」列与共享边缘缓存**：实时显示各服剩余局数与回合倒计时（支持点击表头排序与 150% DPI 自适应，同步拓宽 `地址` 列避免端口截断）；采用 15 秒共享边缘缓存中转并在异常时降频（30s）自动直连源站兜底（[MainForm.ServerList.cs](src/MainForm.ServerList.cs)）。
+- **安全与自检强化**：严格收紧更新跳转及图床上传安全校验与本地/远程图片 SSRF 拦截，自更新拉起前增加 SHA256 二次复核，玩家版自检增至 **59 项**（[MainForm.About.cs](src/MainForm.About.cs) / [MainForm.SelfTest.cs](src/MainForm.SelfTest.cs)）。
+
+---
+
 ## 1.8.2（2026-12-08）
 
 ### 新增功能与体验优化
