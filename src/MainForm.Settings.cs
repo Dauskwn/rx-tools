@@ -14,6 +14,7 @@ public partial class MainForm
 
     RxSegmentedControl segSettingsTheme;
     CheckBox chkSettingsNavCollapsed;
+    TextBox txtSettingsMySteam;
     CheckBox chkSettingsHotkeysOff;
     Button btnSettingsHotkeys;
     Label lblSettingsHotkeySummary;
@@ -23,6 +24,8 @@ public partial class MainForm
     Button btnSettingsClearLog;
     Button btnSettingsOpenDir;
     Label lblSettingsLogInfo;
+    System.Windows.Forms.Timer settingsSaveTimer;
+    bool settingsMySteamDirty = false;
     bool suppressSettingsUi = false;
 
     internal static int ModeToSettingsThemeIndex(int mode)
@@ -47,6 +50,36 @@ public partial class MainForm
         return string.Format("{0:F2} MB", bytes / (1024.0 * 1024.0));
     }
 
+    void ScheduleSettingsDeferredSave()
+    {
+        settingsMySteamDirty = true;
+        if (settingsSaveTimer == null)
+        {
+            settingsSaveTimer = new System.Windows.Forms.Timer(uiComponents);
+            settingsSaveTimer.Interval = 350;
+            settingsSaveTimer.Tick += delegate
+            {
+                settingsSaveTimer.Stop();
+                if (settingsMySteamDirty)
+                {
+                    settingsMySteamDirty = false;
+                    SaveSettings();
+                }
+            };
+        }
+        settingsSaveTimer.Stop();
+        settingsSaveTimer.Start();
+    }
+
+    void FlushSettingsDeferredSave()
+    {
+        if (settingsSaveTimer != null) settingsSaveTimer.Stop();
+        if (settingsMySteamDirty)
+        {
+            settingsMySteamDirty = false;
+            SaveSettings();
+        }
+    }
 
     Panel BuildSettingsPage()
     {
@@ -192,6 +225,40 @@ public partial class MainForm
         };
         cardAppear.Controls.Add(chkCloseToTray);
 
+        // 2. 玩家身份与自动倒计时
+        Panel cardPlayerId = makeCard("玩家身份与自动倒计时", "填写你的游戏内昵称后，自动倒计时可自动识别你所在的服务器", 88);
+
+        var lblSteam = new Label();
+        lblSteam.Text = "我的游戏昵称：";
+        lblSteam.Font = fBody;
+        lblSteam.ForeColor = cBody;
+        lblSteam.BackColor = Color.Transparent;
+        lblSteam.SetBounds(16, 48, 122, 22);
+        lblSteam.UseMnemonic = false;
+        cardPlayerId.Controls.Add(lblSteam);
+
+        txtSettingsMySteam = new TextBox();
+        txtSettingsMySteam.Font = fBody;
+        txtSettingsMySteam.SetBounds(140, 44, 240, 25);
+        txtSettingsMySteam.Text = mySteamName ?? "";
+        txtSettingsMySteam.HandleCreated += delegate
+        {
+            try { Native.SetCueBanner(txtSettingsMySteam.Handle, "填你的游戏名，开启自动倒计时时会自动查找你所在服"); } catch { }
+        };
+        txtSettingsMySteam.TextChanged += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave) return;
+            mySteamName = (txtSettingsMySteam.Text ?? "").Trim();
+            ScheduleSettingsDeferredSave();
+        };
+        txtSettingsMySteam.Leave += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave) return;
+            FlushSettingsDeferredSave();
+            if (timerAutoSync && IsTimerAutoFollowMode() && !string.IsNullOrWhiteSpace(mySteamName))
+                RefreshTimerAutoFollowServerAsync(true);
+        };
+        cardPlayerId.Controls.Add(txtSettingsMySteam);
 
         // 3. 全局热键
         Panel cardHotkeys = makeCard("全局热键", "一键暂停快捷键或自定义按键", 112);
@@ -388,6 +455,8 @@ public partial class MainForm
             lblSettingsThemeHint.Width = Math.Max(140, cardW - 392);
         if (chkCloseToTray != null)
             chkCloseToTray.Width = Math.Max(400, cardW - 32);
+        if (txtSettingsMySteam != null)
+            txtSettingsMySteam.Width = Math.Max(200, cardW - 156);
         if (btnSettingsHotkeys != null)
             btnSettingsHotkeys.Left = Math.Max(420, cardW - 130);
         if (chkSettingsHotkeysOff != null && btnSettingsHotkeys != null)
@@ -418,6 +487,8 @@ public partial class MainForm
             if (chkCloseToTray != null)
                 chkCloseToTray.Checked = closeToTrayOn;
 
+            if (txtSettingsMySteam != null && txtSettingsMySteam.Text != (mySteamName ?? ""))
+                txtSettingsMySteam.Text = mySteamName ?? "";
 
             if (chkSettingsHotkeysOff != null)
                 chkSettingsHotkeysOff.Checked = hotkeysOff;

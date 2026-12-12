@@ -694,12 +694,17 @@ public class CountdownOverlay : Form
     public float PulseAlpha = 1.0f;       // 0.28..1.0 平滑正弦脉冲
     public bool UseCardStyle = false;     // true=半透明深色圆角胶囊+进度条，false=高清纯数字
     public string ActiveLabel = "";
+    public bool ShowEventPreview = false;
+    public string EventPreviewText = "";
 
     Font cachedFont;
     int cachedFontSize = -1;
     Font cachedLabelFont;
     int cachedLabelFontSize = -1;
+    Font cachedPreviewFont;
+    int cachedPreviewFontSize = -1;
     int cachedDigitH = 40;
+    int cachedLabelH = 0;
     int lastW = 160, lastH = 64, lastX = 0, lastY = 24;
 
     public CountdownOverlay()
@@ -757,6 +762,18 @@ public class CountdownOverlay : Form
         return cachedLabelFont;
     }
 
+    Font EnsurePreviewFont()
+    {
+        int psz = Math.Max(10, (int)Math.Round(FontSize * 0.42));
+        if (cachedPreviewFont == null || cachedPreviewFontSize != psz)
+        {
+            if (cachedPreviewFont != null) { try { cachedPreviewFont.Dispose(); } catch { } }
+            cachedPreviewFont = new Font("Microsoft YaHei UI", (float)psz, FontStyle.Regular);
+            cachedPreviewFontSize = psz;
+        }
+        return cachedPreviewFont;
+    }
+
     public new void Invalidate()
     {
         RedrawLayered();
@@ -788,12 +805,21 @@ public class CountdownOverlay : Form
 
         int w = digitW;
         int h = padTop + digitH + padBot;
+        cachedLabelH = 0;
         if (!string.IsNullOrEmpty(ActiveLabel))
         {
             Font lf = EnsureLabelFont();
             Size szL = TextRenderer.MeasureText(ActiveLabel, lf, new Size(2000, 1000), TextFormatFlags.NoPadding);
             w = Math.Max(w, szL.Width + padX * 2 + 8);
-            h = padTop + digitH + szL.Height + padBot + 4;
+            cachedLabelH = szL.Height;
+            h += szL.Height + 4;
+        }
+        if (ShowEventPreview && !string.IsNullOrEmpty(EventPreviewText))
+        {
+            Font pf = EnsurePreviewFont();
+            Size szP = TextRenderer.MeasureText(EventPreviewText, pf, new Size(2000, 1000), TextFormatFlags.NoPadding);
+            w = Math.Max(w, szP.Width + padX * 2 + 8);
+            h += szP.Height + 3;
         }
 
         lastW = w;
@@ -909,12 +935,30 @@ public class CountdownOverlay : Form
                         sf.LineAlignment = StringAlignment.Center;
                         sf.FormatFlags = StringFormatFlags.NoWrap;
 
+                        bool hasPreview = ShowEventPreview && !string.IsNullOrEmpty(EventPreviewText);
+                        int botMargin = UseCardStyle ? 10 : 2;
                         if (!string.IsNullOrEmpty(ActiveLabel))
                         {
                             DrawSmoothOutlinedText(g, text, f, digitFg, outline, new RectangleF(0, padTop, w, cachedDigitH), sf);
                             Font lf = EnsureLabelFont();
                             float ly = padTop + cachedDigitH;
-                            DrawSmoothOutlinedText(g, ActiveLabel, lf, baseFg, outline, new RectangleF(4, ly, w - 8, Math.Max(16, h - ly - (UseCardStyle ? 10 : 2))), sf);
+                            float lh = hasPreview ? (cachedLabelH + 2) : Math.Max(16, h - ly - botMargin);
+                            DrawSmoothOutlinedText(g, ActiveLabel, lf, baseFg, outline, new RectangleF(4, ly, w - 8, lh), sf);
+                            if (hasPreview)
+                            {
+                                Font pf = EnsurePreviewFont();
+                                float py = ly + lh;
+                                Color prevFg = Color.FromArgb(228, 226, 232, 240);
+                                DrawSmoothOutlinedText(g, EventPreviewText, pf, prevFg, outline, new RectangleF(4, py, w - 8, Math.Max(14, h - py - botMargin)), sf);
+                            }
+                        }
+                        else if (hasPreview)
+                        {
+                            DrawSmoothOutlinedText(g, text, f, digitFg, outline, new RectangleF(0, padTop, w, cachedDigitH), sf);
+                            Font pf = EnsurePreviewFont();
+                            float py = padTop + cachedDigitH + 2;
+                            Color prevFg = Color.FromArgb(228, 226, 232, 240);
+                            DrawSmoothOutlinedText(g, EventPreviewText, pf, prevFg, outline, new RectangleF(4, py, w - 8, Math.Max(14, h - py - botMargin)), sf);
                         }
                         else
                         {
@@ -934,6 +978,7 @@ public class CountdownOverlay : Form
         {
             if (cachedFont != null) { try { cachedFont.Dispose(); } catch { } cachedFont = null; }
             if (cachedLabelFont != null) { try { cachedLabelFont.Dispose(); } catch { } cachedLabelFont = null; }
+            if (cachedPreviewFont != null) { try { cachedPreviewFont.Dispose(); } catch { } cachedPreviewFont = null; }
         }
         base.Dispose(disposing);
     }

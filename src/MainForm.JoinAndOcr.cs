@@ -210,7 +210,7 @@ public partial class MainForm
 
         cmbSlotPollSec = new ThemedComboBox();
         cmbSlotPollSec.DropDownStyle = ComboBoxStyle.DropDownList;
-        cmbSlotPollSec.Items.AddRange(new object[] { "1 秒", "2 秒", "3 秒" });
+        cmbSlotPollSec.Items.AddRange(new object[] { "1 秒", "2 秒", "3 秒", "0.5 秒" });
         cmbSlotPollSec.SelectedIndex = 0;
         cmbSlotPollSec.SetBounds(330, 4, 74, 26);
         cmbSlotPollSec.SelectedIndexChanged += delegate
@@ -1282,106 +1282,80 @@ public partial class MainForm
         pTimerDiv1.BackColor = Color.FromArgb(226, 232, 240);
         pTimer.Controls.Add(pTimerDiv1);
 
-        var lblFontTitle = new Label();
-        lblFontTitle.Text = "字号:";
-        lblFontTitle.SetBounds(8, 102, 40, 22);
-        pTimer.Controls.Add(lblFontTitle);
+        lblTimerAutoSrv = new Label();
+        lblTimerAutoSrv.Text = "目标服:";
+        lblTimerAutoSrv.SetBounds(8, 102, 52, 22);
+        pTimer.Controls.Add(lblTimerAutoSrv);
 
-        nTimerFont = new NumericUpDown();
-        nTimerFont.Minimum = 12; nTimerFont.Maximum = 72;
-        nTimerFont.Value = 28;
-        nTimerFont.SetBounds(50, 100, 50, 26);
-        nTimerFont.ValueChanged += delegate { OnTimerAppearanceEdited(true); };
-        pTimer.Controls.Add(nTimerFont);
-
-        var lblTColorTitle = new Label();
-        lblTColorTitle.Text = "默认色:";
-        lblTColorTitle.SetBounds(108, 102, 52, 22);
-        pTimer.Controls.Add(lblTColorTitle);
-
-        cmbTimerColor = new ThemedComboBox();
-        cmbTimerColor.DropDownStyle = ComboBoxStyle.DropDownList;
-        cmbTimerColor.Items.AddRange(CountdownOverlay.TimerColorNames);
-        cmbTimerColor.SelectedIndex = 0;
-        cmbTimerColor.SetBounds(162, 100, 80, 26);
-        cmbTimerColor.SelectedIndexChanged += delegate { OnTimerAppearanceEdited(false); };
-        pTimer.Controls.Add(cmbTimerColor);
-
-        var lblAnchorTitle = new Label();
-        lblAnchorTitle.Text = "位置:";
-        lblAnchorTitle.SetBounds(248, 102, 38, 22);
-        pTimer.Controls.Add(lblAnchorTitle);
-
-        cmbTimerAnchor = new ThemedComboBox();
-        cmbTimerAnchor.DropDownStyle = ComboBoxStyle.DropDownList;
-        cmbTimerAnchor.Items.AddRange(CountdownOverlay.AnchorNames);
-        cmbTimerAnchor.SelectedIndex = 1;
-        cmbTimerAnchor.SetBounds(288, 100, 138, 26);
-        cmbTimerAnchor.SelectedIndexChanged += delegate { OnTimerAppearanceEdited(true); };
-        pTimer.Controls.Add(cmbTimerAnchor);
-
-        var lblOffXTitle = new Label();
-        lblOffXTitle.Text = "X:";
-        lblOffXTitle.SetBounds(434, 102, 18, 22);
-        pTimer.Controls.Add(lblOffXTitle);
-
-        nTimerOffX = new NumericUpDown();
-        nTimerOffX.Minimum = -1000; nTimerOffX.Maximum = 1000;
-        nTimerOffX.Value = 0;
-        nTimerOffX.SetBounds(454, 100, 54, 26);
-        nTimerOffX.ValueChanged += delegate { OnTimerAppearanceEdited(true); };
-        pTimer.Controls.Add(nTimerOffX);
-
-        var lblOffYTitle = new Label();
-        lblOffYTitle.Text = "Y:";
-        lblOffYTitle.SetBounds(516, 102, 18, 22);
-        pTimer.Controls.Add(lblOffYTitle);
-
-        nTimerOffY = new NumericUpDown();
-        nTimerOffY.Minimum = -1000; nTimerOffY.Maximum = 1000;
-        nTimerOffY.Value = 24;
-        nTimerOffY.SetBounds(536, 100, 54, 26);
-        nTimerOffY.ValueChanged += delegate { OnTimerAppearanceEdited(true); };
-        pTimer.Controls.Add(nTimerOffY);
-
-        btnTimerResetPos = new Button();
-        btnTimerResetPos.Text = "重置位置";
-        btnTimerResetPos.SetBounds(598, 98, 74, 28);
-        btnTimerResetPos.Click += delegate
-        {
-            suppressTimerCtrl = true;
-            cmbTimerAnchor.SelectedIndex = 1;
-            nTimerOffX.Value = 0;
-            nTimerOffY.Value = 24;
-            suppressTimerCtrl = false;
-            timerAnchorIdx = 1;
-            timerOffX = 0;
-            timerOffY = 24;
-            SyncTimerOverlay(true);
-            SaveSettings();
-        };
-        pTimer.Controls.Add(btnTimerResetPos);
-
-        chkTimerCard = new CheckBox();
-        chkTimerCard.Text = "胶囊背板";
-        chkTimerCard.Checked = timerUseCard;
-        chkTimerCard.SetBounds(682, 101, 82, 24);
-        chkTimerCard.CheckedChanged += delegate
+        cmbTimerAutoSrv = new ThemedComboBox();
+        cmbTimerAutoSrv.DropDownStyle = ComboBoxStyle.DropDownList;
+        cmbTimerAutoSrv.SetBounds(62, 99, 240, 26);
+        cmbTimerAutoSrv.SelectedIndexChanged += delegate
         {
             if (suppressTimerCtrl) return;
-            timerUseCard = chkTimerCard.Checked;
-            SyncTimerOverlay(true);
+            int idx = cmbTimerAutoSrv.SelectedIndex;
+            if (idx >= 0 && idx < timerAutoServerAddrs.Count)
+                timerAutoServerAddr = timerAutoServerAddrs[idx];
+            if (timerAutoSync)
+            {
+                if (IsTimerAutoFollowMode() && !string.IsNullOrWhiteSpace(mySteamName))
+                    RefreshTimerAutoFollowServerAsync(true);
+                SyncTimerFromServerStatus(true);
+                RefreshServerStatusAsync(false);
+            }
             SaveSettings();
         };
-        pTimer.Controls.Add(chkTimerCard);
+        pTimer.Controls.Add(cmbTimerAutoSrv);
+
+        lblTimerAutoOffset = new Label();
+        lblTimerAutoOffset.Text = "校准:";
+        lblTimerAutoOffset.SetBounds(312, 102, 38, 22);
+        pTimer.Controls.Add(lblTimerAutoOffset);
+
+        nTimerAutoOffset = new NumericUpDown();
+        nTimerAutoOffset.Minimum = -120;
+        nTimerAutoOffset.Maximum = 120;
+        nTimerAutoOffset.Value = timerAutoOffsetSec;
+        nTimerAutoOffset.SetBounds(352, 99, 56, 26);
+        timerPresetTip.SetToolTip(nTimerAutoOffset, "自动倒计时微调（秒）：状态站通常比游戏慢约 10 秒，默认 -10 秒对齐游戏内显示");
+        nTimerAutoOffset.ValueChanged += delegate
+        {
+            if (suppressTimerCtrl) return;
+            timerAutoOffsetSec = (int)nTimerAutoOffset.Value;
+            if (timerAutoSync) SyncTimerFromServerStatus(true);
+            SaveSettings();
+        };
+        pTimer.Controls.Add(nTimerAutoOffset);
+
+        lblTimerAutoOffsetUnit = new Label();
+        lblTimerAutoOffsetUnit.Text = "秒";
+        lblTimerAutoOffsetUnit.SetBounds(410, 102, 22, 22);
+        pTimer.Controls.Add(lblTimerAutoOffsetUnit);
+
+        chkTimerEventPreview = new CheckBox();
+        chkTimerEventPreview.Text = "显示事件预告";
+        chkTimerEventPreview.Checked = timerShowEventPreview;
+        chkTimerEventPreview.SetBounds(440, 100, 118, 24);
+        timerPresetTip.SetToolTip(chkTimerEventPreview, "开启后显示后续事件预告文字");
+        chkTimerEventPreview.CheckedChanged += delegate { OnTimerEventPreviewToggled(); };
+        pTimer.Controls.Add(chkTimerEventPreview);
+
+        btnTimerAppearance = new Button();
+        btnTimerAppearance.Text = "⚙ 悬浮窗设置…";
+        btnTimerAppearance.FlatStyle = FlatStyle.Flat;
+        btnTimerAppearance.Cursor = Cursors.Hand;
+        btnTimerAppearance.SetBounds(pTimer.ClientSize.Width - 130, 98, 122, 28);
+        timerPresetTip.SetToolTip(btnTimerAppearance, "设置悬浮窗字号、默认颜色、屏幕位置、偏移与胶囊背板");
+        btnTimerAppearance.Click += delegate { ShowTimerAppearanceDialog(); };
+        pTimer.Controls.Add(btnTimerAppearance);
 
         pTimerDiv2 = new Panel();
-        pTimerDiv2.SetBounds(8, 134, pTimer.ClientSize.Width - 16, 1);
+        pTimerDiv2.SetBounds(8, 132, pTimer.ClientSize.Width - 16, 1);
         pTimerDiv2.BackColor = Color.FromArgb(226, 232, 240);
         pTimer.Controls.Add(pTimerDiv2);
 
         timerTimeline = new TimelineCanvas();
-        timerTimeline.SetBounds(8, 142, Math.Max(400, pTimer.ClientSize.Width - 16), 64);
+        timerTimeline.SetBounds(8, 140, Math.Max(400, pTimer.ClientSize.Width - 16), 64);
         timerTimeline.NodeClicked += delegate(int nodeIdx)
         {
             if (lvTimerChain != null && nodeIdx >= 0 && nodeIdx < lvTimerChain.Items.Count)
@@ -1513,16 +1487,32 @@ public partial class MainForm
         if (flpTimerPresets != null) flpTimerPresets.SetBounds(84, 51, Math.Max(140, W - 336 - 84), 36);
 
         if (pTimerDiv1 != null) pTimerDiv1.SetBounds(8, 91, W - 16, 1);
-        if (pTimerDiv2 != null) pTimerDiv2.SetBounds(8, 134, W - 16, 1);
+        if (btnTimerAppearance != null) btnTimerAppearance.SetBounds(W - 130, 98, 122, 28);
+        if (lblTimerAutoSrv != null) lblTimerAutoSrv.SetBounds(8, 102, 52, 22);
+        if (cmbTimerAutoSrv != null)
+        {
+            int cw = Math.Max(150, Math.Min(260, W - 62 - 396));
+            cmbTimerAutoSrv.SetBounds(62, 99, cw, 26);
+        }
+        int offX = (cmbTimerAutoSrv != null) ? (cmbTimerAutoSrv.Right + 10) : 312;
+        if (lblTimerAutoOffset != null) lblTimerAutoOffset.SetBounds(offX, 102, 38, 22);
+        if (nTimerAutoOffset != null) nTimerAutoOffset.SetBounds(offX + 40, 99, 56, 26);
+        if (lblTimerAutoOffsetUnit != null) lblTimerAutoOffsetUnit.SetBounds(offX + 98, 102, 22, 22);
+        if (chkTimerEventPreview != null)
+        {
+            int px = offX + 126;
+            chkTimerEventPreview.SetBounds(px, 100, 118, 24);
+        }
+        if (pTimerDiv2 != null) pTimerDiv2.SetBounds(8, 132, W - 16, 1);
 
         int chainBarY = 212;
         if (timerTimeline != null)
         {
-            timerTimeline.SetBounds(8, 142, W - 16, 64);
+            timerTimeline.SetBounds(8, 140, W - 16, 64);
         }
         else
         {
-            chainBarY = 141;
+            chainBarY = 139;
         }
 
         if (btnChainClear != null) btnChainClear.SetBounds(W - 72, chainBarY, 64, 28);
@@ -1552,6 +1542,338 @@ public partial class MainForm
     }
 
     // ---------- 倒计时与「时间链」核心控制 ----------
+    readonly List<string> timerAutoServerAddrs = new List<string>();
+
+    void RefreshTimerAutoServerCombo()
+    {
+        if (cmbTimerAutoSrv == null) return;
+        bool prevSupp = suppressTimerCtrl;
+        suppressTimerCtrl = true;
+        try
+        {
+            timerAutoServerAddrs.Clear();
+            cmbTimerAutoSrv.Items.Clear();
+
+            timerAutoServerAddrs.Add(TIMER_AUTO_FOLLOW_SENTINEL);
+            cmbTimerAutoSrv.Items.Add("🔍 自动跟随我所在服");
+
+            if (string.IsNullOrEmpty(timerAutoServerAddr))
+                timerAutoServerAddr = TIMER_AUTO_FOLLOW_SENTINEL;
+
+            int selIdx = string.Equals(timerAutoServerAddr, TIMER_AUTO_FOLLOW_SENTINEL, StringComparison.OrdinalIgnoreCase) ? 0 : -1;
+            for (int i = 0; i < favList.Length; i++)
+            {
+                string[] parts = favList[i].Split('|');
+                string addr = parts[0].Trim();
+                if (addr.Length == 0) continue;
+                string alias = (parts.Length > 1) ? parts[1].Trim() : "";
+                string srvName = (i < favName.Length && !string.IsNullOrEmpty(favName[i])) ? favName[i].Trim() : "";
+                string disp = alias.Length > 0 ? (alias + " (" + addr + ")") : (srvName.Length > 0 ? (srvName + " (" + addr + ")") : addr);
+                timerAutoServerAddrs.Add(addr);
+                cmbTimerAutoSrv.Items.Add(disp);
+                if (selIdx < 0 && !string.IsNullOrEmpty(timerAutoServerAddr)
+                    && string.Equals(addr, timerAutoServerAddr, StringComparison.OrdinalIgnoreCase))
+                {
+                    selIdx = timerAutoServerAddrs.Count - 1;
+                }
+            }
+            if (selIdx < 0)
+            {
+                selIdx = 0;
+                timerAutoServerAddr = TIMER_AUTO_FOLLOW_SENTINEL;
+            }
+            if (selIdx >= 0 && selIdx < cmbTimerAutoSrv.Items.Count)
+                cmbTimerAutoSrv.SelectedIndex = selIdx;
+            cmbTimerAutoSrv.Enabled = (cmbTimerAutoSrv.Items.Count > 0);
+        }
+        finally
+        {
+            suppressTimerCtrl = prevSupp;
+        }
+    }
+
+    bool IsTimerAutoFollowMode()
+    {
+        return string.IsNullOrEmpty(timerAutoServerAddr)
+            || string.Equals(timerAutoServerAddr, TIMER_AUTO_FOLLOW_SENTINEL, StringComparison.OrdinalIgnoreCase);
+    }
+
+    string GetTimerAutoTargetAddr()
+    {
+        if (IsTimerAutoFollowMode())
+        {
+            if (!string.IsNullOrEmpty(timerResolvedAutoAddr)) return timerResolvedAutoAddr;
+            if (!string.IsNullOrEmpty(currentTargetAddr)) return currentTargetAddr;
+            return "";
+        }
+        if (!string.IsNullOrEmpty(timerAutoServerAddr)) return timerAutoServerAddr;
+        return timerAutoServerAddrs.Count > 1 ? timerAutoServerAddrs[1] : "";
+    }
+
+    string GetTimerServerShortLabel(string addr)
+    {
+        if (string.IsNullOrEmpty(addr)) return "";
+        for (int i = 0; i < favList.Length; i++)
+        {
+            string[] parts = favList[i].Split('|');
+            if (parts.Length == 0) continue;
+            if (!string.Equals(parts[0].Trim(), addr, StringComparison.OrdinalIgnoreCase)) continue;
+            string alias = (parts.Length > 1) ? parts[1].Trim() : "";
+            if (alias.Length > 0) return alias;
+            if (i < favName.Length && !string.IsNullOrEmpty(favName[i])) return Shorten(favName[i].Trim());
+            return addr;
+        }
+        return addr;
+    }
+
+    internal static string FindServerContainingPlayerName(string myName, string[] favSnapshot, Func<string, int, List<string>> queryPlayers)
+    {
+        string needle = (myName ?? "").Trim();
+        if (needle.Length == 0 || favSnapshot == null || favSnapshot.Length == 0 || queryPlayers == null) return "";
+
+        var addrs = new List<string>();
+        for (int i = 0; i < favSnapshot.Length; i++)
+        {
+            string raw = favSnapshot[i] ?? "";
+            int bar = raw.IndexOf('|');
+            string addr = (bar >= 0 ? raw.Substring(0, bar) : raw).Trim();
+            if (addr.Length > 0) addrs.Add(addr);
+        }
+        if (addrs.Count == 0) return "";
+
+        var exactHits = new string[addrs.Count];
+        var partialHits = new string[addrs.Count];
+        int remaining = addrs.Count;
+        using (var done = new ManualResetEvent(false))
+        {
+            for (int idx = 0; idx < addrs.Count; idx++)
+            {
+                int slot = idx;
+                string addr = addrs[slot];
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        string host;
+                        int port;
+                        if (ParseHostPort(addr, out host, out port))
+                        {
+                            List<string> names = queryPlayers(host, port);
+                            if (names != null)
+                            {
+                                for (int k = 0; k < names.Count; k++)
+                                {
+                                    string pn = (names[k] ?? "").Trim();
+                                    if (pn.Length == 0) continue;
+                                    if (string.Equals(pn, needle, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        exactHits[slot] = addr;
+                                        break;
+                                    }
+                                    if (partialHits[slot] == null && pn.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                                        partialHits[slot] = addr;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (Interlocked.Decrement(ref remaining) == 0)
+                            done.Set();
+                    }
+                });
+            }
+            done.WaitOne(4000);
+        }
+
+        for (int i = 0; i < exactHits.Length; i++)
+            if (!string.IsNullOrEmpty(exactHits[i])) return exactHits[i];
+        for (int i = 0; i < partialHits.Length; i++)
+            if (!string.IsNullOrEmpty(partialHits[i])) return partialHits[i];
+        return "";
+    }
+
+    void RefreshTimerAutoFollowServerAsync(bool force)
+    {
+        if (!timerAutoSync || !IsTimerAutoFollowMode()) return;
+        string needle = (mySteamName ?? "").Trim();
+        if (needle.Length == 0)
+        {
+            timerAutoScanNote = "请在设置填写游戏昵称";
+            if (timerAutoSync) UpdateTimerUi();
+            return;
+        }
+        DateTime now = DateTime.Now;
+        if (!force && lastTimerAutoScanAt != DateTime.MinValue && (now - lastTimerAutoScanAt).TotalSeconds < 30.0) return;
+        if (force && lastTimerAutoScanAt != DateTime.MinValue && (now - lastTimerAutoScanAt).TotalSeconds < 4.0) return;
+        if (Interlocked.CompareExchange(ref timerAutoScanBusy, 1, 0) != 0) return;
+
+        lastTimerAutoScanAt = now;
+        string[] favSnap = (string[])favList.Clone();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            string foundAddr = "";
+            try
+            {
+                foundAddr = FindServerContainingPlayerName(needle, favSnap, delegate(string host, int port)
+                {
+                    List<string> names;
+                    return A2SQueryPlayerNames(host, port, 1500, out names) ? names : null;
+                });
+            }
+            catch { }
+
+            if (isClosing || IsDisposed)
+            {
+                Interlocked.Exchange(ref timerAutoScanBusy, 0);
+                return;
+            }
+
+            SafeBeginInvoke(delegate
+            {
+                Interlocked.Exchange(ref timerAutoScanBusy, 0);
+                if (!string.IsNullOrEmpty(foundAddr))
+                {
+                    bool changed = !string.Equals(timerResolvedAutoAddr, foundAddr, StringComparison.OrdinalIgnoreCase);
+                    timerResolvedAutoAddr = foundAddr;
+                    timerAutoScanNote = "";
+                    if (changed) Native.Log("timer auto-follow matched: " + needle + " -> " + foundAddr);
+                    if (timerAutoSync) SyncTimerFromServerStatus(changed);
+                }
+                else
+                {
+                    timerAutoScanNote = "未在收藏服检测到「" + Shorten(needle) + "」";
+                    if (timerAutoSync) UpdateTimerUi();
+                }
+            });
+        });
+    }
+
+    ServerRoundState GetTimerAutoRoundState()
+    {
+        string addr = GetTimerAutoTargetAddr();
+        if (string.IsNullOrEmpty(addr)) return null;
+        ServerRoundState st;
+        if (srvRoundMap != null && srvRoundMap.TryGetValue(addr, out st)) return st;
+        return null;
+    }
+
+    static string FormatEventCountdownTip(int diffSec, string label)
+    {
+        if (diffSec <= 0) return "即将触发" + label;
+        if (diffSec <= 90) return "约" + diffSec + "s后触发" + label;
+        int m = diffSec / 60;
+        int s = diffSec % 60;
+        return s == 0 ? ("约" + m + "分钟后触发" + label) : ("约" + m + "分" + s + "秒后触发" + label);
+    }
+
+    internal static string GetTimerEventPreviewText(int remainSec, ServerRoundState roundState)
+    {
+        if (remainSec <= 0) return "";
+        if (roundState != null && !string.IsNullOrEmpty(roundState.RoundPhase))
+        {
+            string ph = roundState.RoundPhase;
+            if (ph.IndexOf("核弹", StringComparison.Ordinal) >= 0
+                || ph.IndexOf("准备", StringComparison.Ordinal) >= 0
+                || ph.IndexOf("结束", StringComparison.Ordinal) >= 0
+                || ph.IndexOf("空闲", StringComparison.Ordinal) >= 0
+                || ph.IndexOf("等待", StringComparison.Ordinal) >= 0)
+            {
+                return "";
+            }
+        }
+
+        bool is5k = (roundState != null && roundState.Is5KMode);
+        int[] secs = is5k ? new int[] { 720, 480, 360 } : new int[] { 675, 480, 260 };
+        string[] labels = new string[] { "事件2", "事件3", "事件4" };
+
+        for (int i = 0; i < secs.Length; i++)
+        {
+            int diff = remainSec - secs[i];
+            if (diff >= 36 && diff <= 45)
+                return FormatEventCountdownTip(diff, labels[i]);
+        }
+        return "";
+    }
+
+    void LoadTimerNodesForAutoMode()
+    {
+        timerNodes.Clear();
+        if (timerAutoNodes != null)
+        {
+            for (int i = 0; i < timerAutoNodes.Count; i++)
+                timerNodes.Add(timerAutoNodes[i].Clone());
+        }
+        timerNodes.Sort(TimerChainNode.CompareNodes);
+    }
+
+    void SyncTimerFromServerStatus(bool forceUi)
+    {
+        if (!timerAutoSync) return;
+        ServerRoundState st = GetTimerAutoRoundState();
+        int autoBaseTotal = (st != null && st.Is5KMode) ? 1080 : 1020;
+        if (timerTotalSec != autoBaseTotal)
+        {
+            timerTotalSec = autoBaseTotal;
+            suppressTimerCtrl = true;
+            if (nTimerMin != null) nTimerMin.Value = Math.Max(nTimerMin.Minimum, Math.Min(nTimerMin.Maximum, timerTotalSec / 60));
+            if (nTimerSec != null) nTimerSec.Value = Math.Max(nTimerSec.Minimum, Math.Min(nTimerSec.Maximum, timerTotalSec % 60));
+            suppressTimerCtrl = false;
+            forceUi = true;
+        }
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        int liveSec = (st != null) ? st.GetLiveRemainSec(nowTicks) : -1;
+        if (liveSec >= 0)
+        {
+            timerRemainSec = Math.Max(0, liveSec + timerAutoOffsetSec);
+            EvaluateCurrentTimeline();
+            if (timerActiveFlash == 0)
+            {
+                timerFlashDim = false;
+                timerPulseAlpha = 1.0f;
+            }
+        }
+        else
+        {
+            timerActiveColorIdx = timerColorIdx;
+            timerActiveFlash = 0;
+            timerActiveLabel = (st != null && !string.IsNullOrEmpty(st.RoundPhase)) ? st.RoundPhase : "";
+            timerFlashDim = false;
+            timerPulseAlpha = 1.0f;
+        }
+        SyncTimerOverlay(forceUi);
+        UpdateTimerUi();
+    }
+
+    void SelectAutoTimerPreset(bool initQuiet)
+    {
+        timerAutoSync = true;
+        timerRunning = false;
+        timerPaused = false;
+        lastTimerAutoUiSec = -1;
+        timerAutoPulseEpoch = DateTime.Now;
+        LoadTimerNodesForAutoMode();
+        RefillTimerChainList();
+        if (string.IsNullOrEmpty(timerAutoServerAddr))
+            timerAutoServerAddr = TIMER_AUTO_FOLLOW_SENTINEL;
+        if (IsTimerAutoFollowMode())
+            RefreshTimerAutoFollowServerAsync(true);
+        SyncTimerFromServerStatus(true);
+        RefreshServerStatusAsync(false);
+        UpdateTimerButtonsStyle();
+        if (!initQuiet) SaveSettings();
+    }
+
+    void OnTimerEventPreviewToggled()
+    {
+        if (suppressTimerCtrl || chkTimerEventPreview == null) return;
+        timerShowEventPreview = chkTimerEventPreview.Checked;
+        SyncTimerOverlay(true);
+        UpdateTimerUi();
+        SaveSettings();
+    }
+
     void EvaluateCurrentTimeline()
     {
         TimerChainPreset.EvaluateTimeline(timerNodes, timerRemainSec, timerColorIdx,
@@ -1560,6 +1882,11 @@ public partial class MainForm
 
     void SeekCountdownTo(int targetSec)
     {
+        if (timerAutoSync)
+        {
+            toast.ShowText("自动倒计时模式下时间由状态站实时同步");
+            return;
+        }
         int tot = Math.Max(1, timerTotalSec);
         int clamped = Math.Max(0, Math.Min(tot, targetSec));
         if (clamped == timerRemainSec) return;
@@ -1586,6 +1913,23 @@ public partial class MainForm
 
     void StartOrResetCountdown()
     {
+        if (timerAutoSync)
+        {
+            if (IsTimerAutoFollowMode())
+                RefreshTimerAutoFollowServerAsync(true);
+            RefreshServerStatusAsync(true);
+            SyncTimerFromServerStatus(true);
+            if (timerOverlay != null && !timerOverlay.Visible)
+            {
+                timerOverlay.Visible = true;
+                timerOverlay.ApplyBoundsAndTopmost();
+            }
+            if (timerOverlay != null && timerOverlay.Visible)
+                Native.MakeTopmost(timerOverlay.Handle);
+            UpdateTimerButtonsStyle();
+            toast.ShowText("已触发状态站倒计时同步");
+            return;
+        }
         if (timerTotalSec <= 0)
         {
             toast.ShowText("请先设置大于 0 秒的倒计时时长");
@@ -1653,8 +1997,18 @@ public partial class MainForm
             }
             else
             {
-                EvaluateCurrentTimeline();
-                SyncTimerOverlay(true);
+                if (timerAutoSync)
+                {
+                    if (IsTimerAutoFollowMode())
+                        RefreshTimerAutoFollowServerAsync(true);
+                    RefreshServerStatusAsync(true);
+                    SyncTimerFromServerStatus(true);
+                }
+                else
+                {
+                    EvaluateCurrentTimeline();
+                    SyncTimerOverlay(true);
+                }
                 timerOverlay.Visible = true;
                 timerOverlay.ApplyBoundsAndTopmost();
                 Native.MakeTopmost(timerOverlay.Handle);
@@ -1681,13 +2035,23 @@ public partial class MainForm
             lastTimerOverlayLabel = lbl;
             layoutChanged = true;
         }
-        timerOverlay.TotalSeconds = Math.Max(1, timerTotalSec);
+        string prevTxt = timerShowEventPreview ? GetTimerEventPreviewText(timerRemainSec, GetTimerAutoRoundState()) : "";
+        if (prevTxt != lastTimerPreviewText)
+        {
+            lastTimerPreviewText = prevTxt;
+            layoutChanged = true;
+        }
+        int effectiveTotal = Math.Max(1, timerTotalSec);
+        if (timerAutoSync && timerRemainSec > effectiveTotal) effectiveTotal = timerRemainSec;
+        timerOverlay.TotalSeconds = effectiveTotal;
         timerOverlay.RemainingSeconds = timerRemainSec;
         timerOverlay.ActiveColorIndex = timerActiveColorIdx;
         timerOverlay.FlashDim = timerFlashDim;
         timerOverlay.PulseAlpha = timerPulseAlpha;
         timerOverlay.UseCardStyle = timerUseCard;
         timerOverlay.ActiveLabel = lbl;
+        timerOverlay.ShowEventPreview = timerShowEventPreview;
+        timerOverlay.EventPreviewText = prevTxt;
         timerOverlay.FontSize = timerFontSize;
         timerOverlay.AnchorIndex = timerAnchorIdx;
         timerOverlay.OffsetX = timerOffX;
@@ -1698,6 +2062,13 @@ public partial class MainForm
 
     void SyncCurrentNodesToActivePreset()
     {
+        if (timerAutoSync)
+        {
+            timerAutoNodes.Clear();
+            for (int i = 0; i < timerNodes.Count; i++)
+                timerAutoNodes.Add(timerNodes[i].Clone());
+            return;
+        }
         if (activePresetIdx >= 0 && activePresetIdx < timerPresets.Count)
         {
             timerPresets[activePresetIdx].TotalSec = Math.Max(1, timerTotalSec);
@@ -1726,22 +2097,117 @@ public partial class MainForm
         SaveSettings();
     }
 
-    void OnTimerAppearanceEdited(bool layoutChanged)
+    void ShowTimerAppearanceDialog()
     {
-        if (suppressTimerCtrl) return;
-        if (nTimerFont != null) timerFontSize = (int)nTimerFont.Value;
-        if (cmbTimerColor != null && cmbTimerColor.SelectedIndex >= 0) timerColorIdx = cmbTimerColor.SelectedIndex;
-        if (cmbTimerAnchor != null && cmbTimerAnchor.SelectedIndex >= 0) timerAnchorIdx = cmbTimerAnchor.SelectedIndex;
-        if (nTimerOffX != null) timerOffX = (int)nTimerOffX.Value;
-        if (nTimerOffY != null) timerOffY = (int)nTimerOffY.Value;
-        EvaluateCurrentTimeline();
-        SyncTimerOverlay(layoutChanged);
-        UpdateTimerUi();
-        SaveSettings();
+        using (var dlg = new Form())
+        {
+            dlg.Text = "倒计时悬浮窗外观设置";
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dlg.MaximizeBox = false;
+            dlg.MinimizeBox = false;
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.ClientSize = new Size(376, 250);
+            dlg.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+
+            var lbFont = new Label { Text = "字号：", AutoSize = false };
+            lbFont.SetBounds(18, 20, 68, 22);
+            dlg.Controls.Add(lbFont);
+
+            var nFont = new NumericUpDown { Minimum = 12, Maximum = 72, Value = Math.Max(12, Math.Min(72, timerFontSize)) };
+            nFont.SetBounds(90, 17, 74, 26);
+            dlg.Controls.Add(nFont);
+
+            var lbCol = new Label { Text = "默认色：", AutoSize = false };
+            lbCol.SetBounds(182, 20, 62, 22);
+            dlg.Controls.Add(lbCol);
+
+            var cmbCol = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbCol.Items.AddRange(CountdownOverlay.TimerColorNames);
+            cmbCol.SelectedIndex = Math.Max(0, Math.Min(CountdownOverlay.TimerColorNames.Length - 1, timerColorIdx));
+            cmbCol.SetBounds(246, 17, 110, 26);
+            dlg.Controls.Add(cmbCol);
+
+            var lbAnc = new Label { Text = "屏幕位置：", AutoSize = false };
+            lbAnc.SetBounds(18, 60, 72, 22);
+            dlg.Controls.Add(lbAnc);
+
+            var cmbAnc = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbAnc.Items.AddRange(CountdownOverlay.AnchorNames);
+            cmbAnc.SelectedIndex = Math.Max(0, Math.Min(CountdownOverlay.AnchorNames.Length - 1, timerAnchorIdx));
+            cmbAnc.SetBounds(90, 57, 266, 26);
+            dlg.Controls.Add(cmbAnc);
+
+            var lbX = new Label { Text = "X 偏移：", AutoSize = false };
+            lbX.SetBounds(18, 100, 68, 22);
+            dlg.Controls.Add(lbX);
+
+            var nX = new NumericUpDown { Minimum = -1000, Maximum = 1000, Value = Math.Max(-1000, Math.Min(1000, timerOffX)) };
+            nX.SetBounds(90, 97, 84, 26);
+            dlg.Controls.Add(nX);
+
+            var lbY = new Label { Text = "Y 偏移：", AutoSize = false };
+            lbY.SetBounds(190, 100, 60, 22);
+            dlg.Controls.Add(lbY);
+
+            var nY = new NumericUpDown { Minimum = -1000, Maximum = 1000, Value = Math.Max(-1000, Math.Min(1000, timerOffY)) };
+            nY.SetBounds(254, 97, 102, 26);
+            dlg.Controls.Add(nY);
+
+            var chkCard = new CheckBox { Text = "开启胶囊背板（半透明深色底 + 底部进度条）", Checked = timerUseCard };
+            chkCard.SetBounds(18, 140, 340, 24);
+            dlg.Controls.Add(chkCard);
+
+            var btnReset = new Button { Text = "重置位置", FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+            btnReset.SetBounds(18, 194, 96, 32);
+            dlg.Controls.Add(btnReset);
+
+            var btnOk = new Button { Text = "完成", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+            btnOk.SetBounds(268, 194, 88, 32);
+            dlg.Controls.Add(btnOk);
+            dlg.AcceptButton = btnOk;
+
+            bool init = true;
+            Action<bool> applyLive = delegate(bool layoutChanged)
+            {
+                if (init) return;
+                timerFontSize = (int)nFont.Value;
+                if (cmbCol.SelectedIndex >= 0) timerColorIdx = cmbCol.SelectedIndex;
+                if (cmbAnc.SelectedIndex >= 0) timerAnchorIdx = cmbAnc.SelectedIndex;
+                timerOffX = (int)nX.Value;
+                timerOffY = (int)nY.Value;
+                timerUseCard = chkCard.Checked;
+                EvaluateCurrentTimeline();
+                SyncTimerOverlay(layoutChanged);
+                UpdateTimerUi();
+                SaveSettings();
+            };
+
+            nFont.ValueChanged += delegate { applyLive(true); };
+            cmbCol.SelectedIndexChanged += delegate { applyLive(false); };
+            cmbAnc.SelectedIndexChanged += delegate { applyLive(true); };
+            nX.ValueChanged += delegate { applyLive(true); };
+            nY.ValueChanged += delegate { applyLive(true); };
+            chkCard.CheckedChanged += delegate { applyLive(true); };
+            btnReset.Click += delegate
+            {
+                init = true;
+                cmbAnc.SelectedIndex = 1;
+                nX.Value = 0;
+                nY.Value = 24;
+                init = false;
+                applyLive(true);
+            };
+
+            init = false;
+            ApplyThemeToNode(dlg);
+            try { Native.SetDarkTitleBar(dlg.Handle, IsDark); } catch { }
+            dlg.ShowDialog(this);
+        }
     }
 
     void ApplyTimerPresetIndex(int idx, bool initQuiet)
     {
+        if (!initQuiet) timerAutoSync = false;
         if (timerPresets.Count == 0)
         {
             activePresetIdx = -1;
@@ -1858,6 +2324,21 @@ public partial class MainForm
     {
         if (flpTimerPresets == null) return;
         ClearAndDisposeControls(flpTimerPresets);
+
+        var bAuto = new Button();
+        bAuto.Text = "自动倒计时";
+        bAuto.Tag = -1;
+        bAuto.AutoSize = true;
+        bAuto.MinimumSize = new Size(76, 30);
+        bAuto.MaximumSize = new Size(200, 30);
+        bAuto.Margin = new Padding(0, 0, 6, 4);
+        bAuto.Padding = new Padding(8, 0, 8, 0);
+        bAuto.FlatStyle = FlatStyle.Flat;
+        bAuto.Cursor = Cursors.Hand;
+        bAuto.Click += delegate { SelectAutoTimerPreset(false); };
+        if (timerPresetTip != null) timerPresetTip.SetToolTip(bAuto, "置顶固定方案 · 自动同步状态站实时回合倒计时（不可删除）");
+        flpTimerPresets.Controls.Add(bAuto);
+
         for (int i = 0; i < timerPresets.Count; i++)
         {
             int idx = i;
@@ -1975,9 +2456,11 @@ public partial class MainForm
         UpdateTimerChainRowsState();
         if (timerTimeline != null)
         {
-            timerTimeline.TotalSeconds = Math.Max(1, timerTotalSec);
+            int effTot = Math.Max(1, timerTotalSec);
+            if (timerAutoSync && timerRemainSec > effTot) effTot = timerRemainSec;
+            timerTimeline.TotalSeconds = effTot;
             timerTimeline.RemainingSeconds = timerRemainSec;
-            timerTimeline.IsRunning = timerRunning && !timerPaused;
+            timerTimeline.IsRunning = timerAutoSync || (timerRunning && !timerPaused);
             timerTimeline.Nodes = timerNodes;
             timerTimeline.Invalidate();
         }
@@ -2285,28 +2768,32 @@ public partial class MainForm
     {
         if (btnTimerStart != null)
         {
-            btnTimerStart.Text = "▶ 开始 / 重置 (" + KeyName(6) + ")";
+            btnTimerStart.Text = timerAutoSync
+                ? ("↻ 立即同步 (" + KeyName(6) + ")")
+                : ("▶ 开始 / 重置 (" + KeyName(6) + ")");
             btnTimerStart.FlatStyle = FlatStyle.Flat;
             if (IsDark)
             {
-                btnTimerStart.BackColor = Color.FromArgb(27, 47, 74);
-                btnTimerStart.ForeColor = Color.FromArgb(121, 192, 255);
-                btnTimerStart.FlatAppearance.BorderColor = Color.FromArgb(56, 139, 253);
-                btnTimerStart.FlatAppearance.MouseOverBackColor = Color.FromArgb(35, 60, 94);
+                btnTimerStart.BackColor = timerAutoSync ? Color.FromArgb(22, 58, 38) : Color.FromArgb(27, 47, 74);
+                btnTimerStart.ForeColor = timerAutoSync ? Color.FromArgb(126, 231, 135) : Color.FromArgb(121, 192, 255);
+                btnTimerStart.FlatAppearance.BorderColor = timerAutoSync ? Color.FromArgb(46, 160, 67) : Color.FromArgb(56, 139, 253);
+                btnTimerStart.FlatAppearance.MouseOverBackColor = timerAutoSync ? Color.FromArgb(28, 74, 48) : Color.FromArgb(35, 60, 94);
             }
             else
             {
-                btnTimerStart.BackColor = Color.FromArgb(224, 240, 255);
-                btnTimerStart.ForeColor = Color.FromArgb(12, 62, 130);
-                btnTimerStart.FlatAppearance.BorderColor = Color.FromArgb(140, 185, 240);
-                btnTimerStart.FlatAppearance.MouseOverBackColor = Color.FromArgb(210, 232, 255);
+                btnTimerStart.BackColor = timerAutoSync ? Color.FromArgb(220, 252, 231) : Color.FromArgb(224, 240, 255);
+                btnTimerStart.ForeColor = timerAutoSync ? Color.FromArgb(21, 128, 61) : Color.FromArgb(12, 62, 130);
+                btnTimerStart.FlatAppearance.BorderColor = timerAutoSync ? Color.FromArgb(134, 239, 172) : Color.FromArgb(140, 185, 240);
+                btnTimerStart.FlatAppearance.MouseOverBackColor = timerAutoSync ? Color.FromArgb(187, 247, 208) : Color.FromArgb(210, 232, 255);
             }
         }
         if (btnTimerPause != null)
         {
-            btnTimerPause.Enabled = timerRunning;
+            btnTimerPause.Enabled = !timerAutoSync && timerRunning;
             btnTimerPause.Text = (timerPaused ? "▶ 继续 (" : "⏸ 暂停 (") + KeyName(8) + ")";
         }
+        if (nTimerMin != null) nTimerMin.Enabled = !timerAutoSync;
+        if (nTimerSec != null) nTimerSec.Enabled = !timerAutoSync;
         if (btnTimerVis != null)
         {
             bool shown = (timerOverlay != null && timerOverlay.Visible);
@@ -2333,8 +2820,8 @@ public partial class MainForm
             {
                 var b = flpTimerPresets.Controls[i] as Button;
                 if (b == null) continue;
-                int pidx = (b.Tag is int) ? (int)b.Tag : -1;
-                bool active = (pidx == activePresetIdx);
+                int pidx = (b.Tag is int) ? (int)b.Tag : -99;
+                bool active = timerAutoSync ? (pidx == -1) : (pidx == activePresetIdx);
                 b.FlatStyle = FlatStyle.Flat;
                 if (IsDark)
                 {
@@ -2387,7 +2874,51 @@ public partial class MainForm
         {
             string st;
             Color sc;
-            if (timerRunning && !timerPaused)
+            if (timerAutoSync)
+            {
+                string followAddr = GetTimerAutoTargetAddr();
+                string srvTag = IsTimerAutoFollowMode()
+                    ? (followAddr.Length > 0 ? ("(" + GetTimerServerShortLabel(followAddr) + ")") : "")
+                    : "";
+                ServerRoundState stRound = GetTimerAutoRoundState();
+                long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                int liveSec = (stRound != null) ? stRound.GetLiveRemainSec(nowTicks) : -1;
+                if (liveSec >= 0)
+                {
+                    string modeTag = stRound.Is5KMode ? " [5K]" : "";
+                    string rStr = (stRound.RoundsLeft >= 0) ? (" 剩" + stRound.RoundsLeft + "局") : "";
+                    string prevHint = timerShowEventPreview ? GetTimerEventPreviewText(timerRemainSec, stRound) : "";
+                    st = "自动同步" + srvTag + modeTag + rStr
+                        + (string.IsNullOrEmpty(timerActiveLabel) ? "" : (" · " + timerActiveLabel))
+                        + (string.IsNullOrEmpty(prevHint) ? "" : (" · " + prevHint));
+                    if (timerActiveColorIdx == 5)
+                        sc = Color.FromArgb(239, 68, 68);
+                    else if (timerActiveColorIdx == 4)
+                        sc = IsDark ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6);
+                    else
+                        sc = IsDark ? Color.FromArgb(126, 231, 135) : Color.FromArgb(21, 128, 61);
+                }
+                else
+                {
+                    string phase;
+                    if (IsTimerAutoFollowMode() && followAddr.Length == 0)
+                    {
+                        if (string.IsNullOrWhiteSpace(mySteamName))
+                            phase = "请在设置填写游戏昵称";
+                        else if (!string.IsNullOrEmpty(timerAutoScanNote))
+                            phase = timerAutoScanNote;
+                        else
+                            phase = "正在扫描所在服...";
+                    }
+                    else
+                    {
+                        phase = (stRound != null && !string.IsNullOrEmpty(stRound.RoundPhase)) ? stRound.RoundPhase : "等待状态站数据...";
+                    }
+                    st = "自动同步" + srvTag + " · " + phase;
+                    sc = IsDark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(90, 100, 114);
+                }
+            }
+            else if (timerRunning && !timerPaused)
             {
                 st = string.IsNullOrEmpty(timerActiveLabel) ? "倒计时中" : ("倒计时中 · " + timerActiveLabel);
                 if (timerActiveColorIdx == 5)
@@ -2419,9 +2950,11 @@ public partial class MainForm
         UpdateTimerChainRowsState();
         if (timerTimeline != null)
         {
-            timerTimeline.TotalSeconds = Math.Max(1, timerTotalSec);
+            int effTot = Math.Max(1, timerTotalSec);
+            if (timerAutoSync && timerRemainSec > effTot) effTot = timerRemainSec;
+            timerTimeline.TotalSeconds = effTot;
             timerTimeline.RemainingSeconds = timerRemainSec;
-            timerTimeline.IsRunning = timerRunning && !timerPaused;
+            timerTimeline.IsRunning = timerAutoSync || (timerRunning && !timerPaused);
             timerTimeline.Nodes = timerNodes;
             timerTimeline.Invalidate();
         }
@@ -2441,6 +2974,7 @@ public partial class MainForm
             overlay.OffsetX = 0;
             overlay.OffsetY = 0;
             activeCrossPresetIdx = 0;
+            mySteamName = "";
             bool hasTimerChains = false;
             bool hasCustomChain = false;
             bool hasHotkey8 = false;
@@ -2470,6 +3004,11 @@ public partial class MainForm
                     }
                     continue;
                 }
+                if (k == "MySteamName")
+                {
+                    mySteamName = v;
+                    continue;
+                }
                 if (k == "TimerChains")
                 {
                     hasTimerChains = true;
@@ -2482,7 +3021,13 @@ public partial class MainForm
                     loadedCustomNodes = TimerChainPreset.DeserializeNodes(v);
                     continue;
                 }
+                if (k == "TimerAutoChain")
+                {
+                    timerAutoNodes = TimerChainPreset.DeserializeNodes(v);
+                    continue;
+                }
                 if (k == "TimerPresets") continue;
+                if (k == "TimerAutoServer") { timerAutoServerAddr = v; continue; }
                 if (k == "UpdateUrl") { updateUrl = v; continue; }
                 if (k == "AutoUpdate") { autoUpdateOn = (v == "1"); continue; }
                 if (k == "CrossPresets")
@@ -2578,7 +3123,20 @@ public partial class MainForm
                 else if (k == "TimerUseCard")
                 {
                     timerUseCard = (iv != 0);
-                    if (chkTimerCard != null) chkTimerCard.Checked = timerUseCard;
+                }
+                else if (k == "TimerAutoSync")
+                {
+                    timerAutoSync = (iv != 0);
+                }
+                else if (k == "TimerAutoOffsetSec")
+                {
+                    timerAutoOffsetSec = Math.Max(-120, Math.Min(120, iv));
+                    if (nTimerAutoOffset != null) nTimerAutoOffset.Value = timerAutoOffsetSec;
+                }
+                else if (k == "TimerEventPreview")
+                {
+                    timerShowEventPreview = (iv != 0);
+                    if (chkTimerEventPreview != null) chkTimerEventPreview.Checked = timerShowEventPreview;
                 }
                 else if (k == "NavCollapsed")
                 {
@@ -2610,27 +3168,22 @@ public partial class MainForm
                 else if (k == "TimerFont" && iv >= 12 && iv <= 72)
                 {
                     timerFontSize = iv;
-                    if (nTimerFont != null) nTimerFont.Value = iv;
                 }
                 else if (k == "TimerColor" && iv >= 0 && iv < CountdownOverlay.TimerPalette.Length)
                 {
                     timerColorIdx = iv;
-                    if (cmbTimerColor != null) cmbTimerColor.SelectedIndex = iv;
                 }
                 else if (k == "TimerAnchor" && iv >= 0 && iv < CountdownOverlay.AnchorNames.Length)
                 {
                     timerAnchorIdx = iv;
-                    if (cmbTimerAnchor != null) cmbTimerAnchor.SelectedIndex = iv;
                 }
                 else if (k == "TimerOffX" && iv >= -1000 && iv <= 1000)
                 {
                     timerOffX = iv;
-                    if (nTimerOffX != null) nTimerOffX.Value = iv;
                 }
                 else if (k == "TimerOffY" && iv >= -1000 && iv <= 1000)
                 {
                     timerOffY = iv;
-                    if (nTimerOffY != null) nTimerOffY.Value = iv;
                 }
                 else if (k == "TimerLastMode" && iv >= 0 && iv <= 2)
                 {
@@ -2668,7 +3221,7 @@ public partial class MainForm
                     slotHasVip = iv;
                     if (cmbSlotVip != null) cmbSlotVip.SelectedIndex = iv;
                 }
-                else if (k == "SlotPollIdx" && iv >= 0 && iv <= 2)
+                else if (k == "SlotPollIdx" && iv >= 0 && iv <= 3)
                 {
                     slotPollIdx = iv;
                     if (cmbSlotPollSec != null) cmbSlotPollSec.SelectedIndex = iv;
@@ -2711,6 +3264,13 @@ public partial class MainForm
             {
                 timerNodes[0] = TimerChainPreset.MakeNode(2, legacyWarnSec, 0, 5, 5, 0, "");
                 SyncCurrentNodesToActivePreset();
+            }
+            if (timerAutoSync)
+            {
+                timerTotalSec = 1020;
+                if (nTimerMin != null) nTimerMin.Value = 17;
+                if (nTimerSec != null) nTimerSec.Value = 0;
+                LoadTimerNodesForAutoMode();
             }
             EvaluateCurrentTimeline();
             RebuildTimerPresetButtons();
@@ -2786,7 +3346,13 @@ public partial class MainForm
             sb.Append("TimerOffX=").Append(timerOffX).Append("\r\n");
             sb.Append("TimerOffY=").Append(timerOffY).Append("\r\n");
             sb.Append("TimerUseCard=").Append(timerUseCard ? 1 : 0).Append("\r\n");
+            sb.Append("TimerAutoSync=").Append(timerAutoSync ? 1 : 0).Append("\r\n");
+            sb.Append("TimerAutoOffsetSec=").Append(timerAutoOffsetSec).Append("\r\n");
+            if (!string.IsNullOrEmpty(timerAutoServerAddr))
+                sb.Append("TimerAutoServer=").Append(timerAutoServerAddr).Append("\r\n");
+            sb.Append("TimerEventPreview=").Append(timerShowEventPreview ? 1 : 0).Append("\r\n");
             sb.Append("TimerChains=").Append(TimerChainPreset.SerializePresets(timerPresets)).Append("\r\n");
+            sb.Append("TimerAutoChain=").Append(TimerChainPreset.SerializeNodes(timerAutoNodes)).Append("\r\n");
             sb.Append("TimerCustomChain=").Append(TimerChainPreset.SerializeNodes(timerNodes)).Append("\r\n");
             sb.Append("JMode=").Append(JoinModeIdx).Append("\r\n");
             sb.Append("SlotVip=").Append(slotHasVip).Append("\r\n");
@@ -2797,6 +3363,8 @@ public partial class MainForm
             sb.Append("KeyMacrosEnabled=").Append(macrosEnabled ? 1 : 0).Append("\r\n");
             sb.Append("KeyMacrosGameOnly=").Append(macrosGameOnly ? 1 : 0).Append("\r\n");
             sb.Append("KeyMacros=").Append(KeyMacroItem.SerializeList(keyMacros)).Append("\r\n");
+            if (!string.IsNullOrEmpty(mySteamName))
+                sb.Append("MySteamName=").Append(mySteamName).Append("\r\n");
             sb.Append("ThemeMode=").Append(themeMode).Append("\r\n");
             sb.Append("CustomSampleVer=").Append(customSampleVer).Append("\r\n");
             if (!string.IsNullOrEmpty(updateUrl)) sb.Append("UpdateUrl=").Append(updateUrl).Append("\r\n");
@@ -3332,6 +3900,7 @@ public partial class MainForm
         slotWatchOn = false;
         slotWatchSawConfirmFail = false;
         slotWatchCooldownExtended = false;
+        slotWatchEndOcrChecks = 0;
         slotWatchOcrBlockedReason = "";
         Interlocked.Exchange(ref slotWatchInFlight, 0);
         Interlocked.Exchange(ref slotWatchClaimed, 0);
@@ -3435,6 +4004,7 @@ public partial class MainForm
             slotWatchLastEvent = "";
             slotWatchSawConfirmFail = false;
             slotWatchCooldownExtended = false;
+            slotWatchEndOcrChecks = 0;
             slotWatchOcrBlockedReason = "";
             typingOn = false;
             slotWatchOn = true;
@@ -3467,6 +4037,8 @@ public partial class MainForm
         autoOn = true;
         multiIdx = 0;
         currentTargetAddr = targets[0];
+        timerResolvedAutoAddr = currentTargetAddr;
+        if (timerAutoSync && IsTimerAutoFollowMode()) SyncTimerFromServerStatus(true);
 
         IntPtr gw = Native.FindGameWindow();
         if (gw != IntPtr.Zero)
@@ -3529,6 +4101,7 @@ public partial class MainForm
             case 0: return 1000;
             case 1: return 2000;
             case 2: return 3000;
+            case 3: return 500;
             default: return 1000;
         }
     }
@@ -3618,9 +4191,30 @@ public partial class MainForm
                         "slotwatch: stopped safely at cooldown end (" + slotWatchOcrBlockedReason + ")");
                     return;
                 }
+                if (slotWatchEndOcrChecks < 2)
+                {
+                    if (!slotWatchCooldownExtended)
+                    {
+                        slotWatchCooldownExtended = true;
+                        slotWatchCooldownUntilTicks = now + 5L * freq;
+                        slotWatchCooldownUiTicks = now + freq;
+                        slotWatchLastEvent = "冷却结束前最终识屏确认中 (" + slotWatchEndOcrChecks + "/2)…";
+                        Native.Log("slotwatch: waiting for 2 end-of-cooldown OCR checks (" + slotWatchEndOcrChecks + "/2)");
+                        UpdateJoinHint();
+                        RefreshUi(true);
+                        return;
+                    }
+                    // 即使超 5 秒兜底，若连最后一次有效检查都没做完且未确认失败，宁可停下也不误踢
+                    if (!slotWatchSawConfirmFail)
+                    {
+                        StopActiveJoin("冷却末期识屏未确认已弹回，为防误踢已停止续蹲", "slotwatch: end-of-cooldown OCR incomplete -> stop safely");
+                        return;
+                    }
+                }
 
                 slotWatchCooldownUntilTicks = 0;
                 slotWatchCooldownExtended = false;
+                slotWatchEndOcrChecks = 0;
                 slotWatchSawConfirmFail = false;
                 slotWatchOcrBlockedReason = "";
                 currentTargetAddr = "";
@@ -3759,6 +4353,8 @@ public partial class MainForm
     {
         string label = string.IsNullOrEmpty(alias) ? addr : (alias + " (" + addr + ")");
         currentTargetAddr = addr;
+        timerResolvedAutoAddr = addr;
+        if (timerAutoSync && IsTimerAutoFollowMode()) SyncTimerFromServerStatus(true);
         RefreshActiveTargetRowHighlight();
         try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
 
@@ -3801,6 +4397,7 @@ public partial class MainForm
             slotWatchCooldownUntilTicks = System.Diagnostics.Stopwatch.GetTimestamp() + 35L * System.Diagnostics.Stopwatch.Frequency;
             slotWatchCooldownUiTicks = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency;
             slotWatchCooldownExtended = false;
+            slotWatchEndOcrChecks = 0;
             slotWatchSawConfirmFail = false;
             slotWatchOcrBlockedReason = "";
             tapOcrAt = DateTime.Now;
@@ -3988,12 +4585,14 @@ public partial class MainForm
             || flat.IndexOf("历史记录", StringComparison.Ordinal) >= 0)
             return "list";
 
-        // ② 强进服信号：加载画面上的"加载插件/加载地图"。
+        // ② 强进服信号：加载画面上的"加载插件/加载地图"（容忍单字 OCR 误识如"加载届件中"）。
         //    这两句只在读条时出现，控制台日志里没有，所以放在控制台判断之前。
         if (flat.IndexOf("加载插件", StringComparison.Ordinal) >= 0
             || flat.IndexOf("加载地图", StringComparison.Ordinal) >= 0
             || flat.IndexOf("正在加载插件", StringComparison.Ordinal) >= 0
-            || flat.IndexOf("正在加载地图", StringComparison.Ordinal) >= 0)
+            || flat.IndexOf("正在加载地图", StringComparison.Ordinal) >= 0
+            || (flat.IndexOf("加载", StringComparison.Ordinal) >= 0 && flat.IndexOf("件中", StringComparison.Ordinal) >= 0)
+            || (flat.IndexOf("在加载", StringComparison.Ordinal) >= 0 && flat.IndexOf("site19", StringComparison.OrdinalIgnoreCase) >= 0))
             return "loading_plugin";
 
         // ③ 满员/断连弹窗：明确说明被服务器拒连，可安全结束冷却后继续蹲位
@@ -4125,10 +4724,20 @@ public partial class MainForm
                     if (dump.Length > 300) dump = dump.Substring(0, 300);
                     Native.Log("ocr dump [" + scene + "] " + dump);
                 }
+                if (slotWatchOn && slotWatchCooldownUntilTicks > 0 && SlotWatchCooldownRemainSec() <= 6)
+                    slotWatchEndOcrChecks++;
+
                 if (scene == "loading_plugin")
                 {
-                    // 「加载插件中」是读条界面常驻文案，连续两帧读到才认进服。
-                    // 第一帧就先停止发 connect，避免在确认期间又把人踢回菜单。
+                    if (slotWatchOn)
+                    {
+                        ocrLoadingHits = 0;
+                        ocrHoldSend = true;
+                        slotWatchOcrBlockedReason = "";
+                        StopActiveJoin("已进服（加载插件画面），已自动停止", "slotwatch: ocr 加载插件 x1 -> joined, stop");
+                        return;
+                    }
+                    // 古法挤服：连续两帧读到才认进服；第一帧就先停止发 Enter，避免误踢。
                     ocrLoadingHits++;
                     ocrHoldSend = true;
                     slotWatchOcrBlockedReason = "";

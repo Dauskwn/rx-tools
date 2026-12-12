@@ -729,7 +729,7 @@ public partial class MainForm
                 && !IsSlotAvailable(65, 64, 1)
                 && VIP_RESERVED_SLOTS == 8
                 && SlotMinFreeForVip(false) == 9 && SlotMinFreeForVip(true) == 1
-                && SlotPollMsFromIndex(0) == 1000 && SlotPollMsFromIndex(1) == 2000 && SlotPollMsFromIndex(2) == 3000 && SlotPollMsFromIndex(-1) == 1000,
+                && SlotPollMsFromIndex(0) == 1000 && SlotPollMsFromIndex(1) == 2000 && SlotPollMsFromIndex(2) == 3000 && SlotPollMsFromIndex(3) == 500 && SlotPollMsFromIndex(-1) == 1000,
                 "");
 
             string tmpJoinDir = Path.Combine(tmpDir, "join_slot_ui");
@@ -860,33 +860,33 @@ public partial class MainForm
                 long baseTicks = 1000000000L;
                 long freq = System.Diagnostics.Stopwatch.Frequency;
                 string roundJson1 = "{\"ok\":true,\"server_time\":1796800000,\"servers\":["
-                    + "{\"ip\":\"202.189.10.95\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":730,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
-                    + "{\"ip\":\"202.189.21.228\",\"port\":27852,\"rounds_left\":3,\"round_time_left\":10,\"round_phase\":\"核弹倒计时\",\"updated_at\":1796800000},"
-                    + "{\"ip\":\"202.189.23.252\",\"port\":27235,\"rounds_left\":4,\"round_time_left\":1475,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
-                    + "{\"ip\":\"43.249.193.77\",\"port\":27076,\"rounds_left\":-1,\"round_time_left\":-1,\"round_phase\":\"空闲\",\"updated_at\":1796800000}"
+                    + "{\"ip\":\"192.0.2.11\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":730,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
+                    + "{\"ip\":\"192.0.2.12\",\"port\":27852,\"rounds_left\":3,\"round_time_left\":10,\"round_phase\":\"核弹倒计时\",\"updated_at\":1796800000},"
+                    + "{\"ip\":\"192.0.2.13\",\"port\":27235,\"rounds_left\":4,\"round_time_left\":1475,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
+                    + "{\"ip\":\"192.0.2.14\",\"port\":27076,\"rounds_left\":-1,\"round_time_left\":-1,\"round_phase\":\"空闲\",\"updated_at\":1796800000}"
                     + "]}";
                 var stMap = new Dictionary<string, ServerRoundState>(StringComparer.OrdinalIgnoreCase);
                 var rs1 = ParseServerStatusJson(roundJson1, baseTicks);
                 MergeServerRoundStates(stMap, rs1);
                 int bk1, bkNuke, bk5k, bkIdle;
-                string c1 = FormatRoundCell(stMap["202.189.10.95:27852"], baseTicks, out bk1);
-                string cNuke = FormatRoundCell(stMap["202.189.21.228:27852"], baseTicks, out bkNuke);
-                string c5k = FormatRoundCell(stMap["202.189.23.252:27235"], baseTicks, out bk5k);
-                string cIdle = FormatRoundCell(stMap["43.249.193.77:27076"], baseTicks, out bkIdle);
+                string c1 = FormatRoundCell(stMap["192.0.2.11:27852"], baseTicks, out bk1);
+                string cNuke = FormatRoundCell(stMap["192.0.2.12:27852"], baseTicks, out bkNuke);
+                string c5k = FormatRoundCell(stMap["192.0.2.13:27235"], baseTicks, out bk5k);
+                string cIdle = FormatRoundCell(stMap["192.0.2.14:27076"], baseTicks, out bkIdle);
 
                 // 命中同一份 15s 边缘缓存时不刷新本地 ReceivedTicks 起点
                 var rsSame = ParseServerStatusJson(roundJson1, baseTicks + freq * 12);
                 MergeServerRoundStates(stMap, rsSame);
-                bool sameCacheKept = (stMap["202.189.10.95:27852"].ReceivedTicks == baseTicks);
+                bool sameCacheKept = (stMap["192.0.2.11:27852"].ReceivedTicks == baseTicks);
 
                 // 服务端新快照更新倒计时 + 超过 90 秒过期回落
                 string roundJsonNext = "{\"ok\":true,\"server_time\":1796800020,\"servers\":["
-                    + "{\"ip\":\"202.189.10.95\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":710,\"round_phase\":\"回合中\",\"updated_at\":1796800020}"
+                    + "{\"ip\":\"192.0.2.11\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":710,\"round_phase\":\"回合中\",\"updated_at\":1796800020}"
                     + "]}";
                 MergeServerRoundStates(stMap, ParseServerStatusJson(roundJsonNext, baseTicks + freq * 20));
                 int bkNext;
-                string cNext = FormatRoundCell(stMap["202.189.10.95:27852"], baseTicks + freq * 25, out bkNext);
-                bool staleOk = stMap["202.189.10.95:27852"].GetLiveRemainSec(baseTicks + freq * 120) == -1;
+                string cNext = FormatRoundCell(stMap["192.0.2.11:27852"], baseTicks + freq * 25, out bkNext);
+                bool staleOk = stMap["192.0.2.11:27852"].GetLiveRemainSec(baseTicks + freq * 120) == -1;
 
                 // 中转站优先 + 中转挂掉自动直连源站 + 双挂汇总报错
                 int fbCalls = 0;
@@ -919,7 +919,7 @@ public partial class MainForm
                     && sameCacheKept
                     && cNext == "剩7局 11:45" && bkNext == 1 && staleOk
                     && fbCalls == 1 && fbProxyOk != null && !usedFb1
-                    && fbDirectOk != null && usedFb2 && fbDirectOk.ContainsKey("202.189.10.95:27852")
+                    && fbDirectOk != null && usedFb2 && fbDirectOk.ContainsKey("192.0.2.11:27852")
                     && fbBothFail == null && fbErr3.Contains("proxy=") && fbErr3.Contains("direct=")
                     && SERVER_STATUS_API_URL == "https://rx-tools.pages.dev/api/server-status"
                     && SERVER_STATUS_DIRECT_URL == "https://neomio.nigigasaki.live/status.php"
@@ -930,6 +930,54 @@ public partial class MainForm
                     && !IsAllowedUpdateUrl(SERVER_STATUS_DIRECT_URL, true),
                     string.Format("c1={0} nuke={1} 5k={2} idle={3} sc={4} next={5} st={6} fb1={7} fb2={8}",
                         c1, cNuke, c5k, cIdle, sameCacheKept, cNext, staleOk, usedFb1, usedFb2));
+
+                // 自动倒计时与事件预告预留接口自检
+                using (var testOv = new CountdownOverlay())
+                {
+                    testOv.ShowEventPreview = false;
+                    testOv.EventPreviewText = "预告占位";
+                    testOv.ApplyBoundsAndTopmost();
+                    int hNoPrev = testOv.Height;
+                    testOv.ShowEventPreview = true;
+                    testOv.ApplyBoundsAndTopmost();
+                    int hWithPrev = testOv.Height;
+                    string emptyPrev = GetTimerEventPreviewText(0, null);
+                    var stStd = new ServerRoundState { ModeName = "常规模式", RoundPhase = "回合中" };
+                    var st5k = new ServerRoundState { ModeName = "5K", RoundPhase = "回合中" };
+                    var stNuke = new ServerRoundState { ModeName = "常规模式", RoundPhase = "核弹倒计时" };
+                    string pStd = GetTimerEventPreviewText(715, stStd);
+                    string pStdOut = GetTimerEventPreviewText(705, stStd);
+                    string p5k = GetTimerEventPreviewText(760, st5k);
+                    string pNuke = GetTimerEventPreviewText(110, stNuke);
+                    chk("自动倒计时与事件预告：常规/5K分支、核弹屏蔽及悬浮窗几何",
+                        hWithPrev >= hNoPrev && emptyPrev == ""
+                        && pStd == "约40s后触发事件2"
+                        && pStdOut == ""
+                        && p5k == "约40s后触发事件2"
+                        && pNuke == "",
+                        string.Format("hNoPrev={0} hWithPrev={1} pStd={2} pStdOut={3} p5k={4} pNuke={5}",
+                            hNoPrev, hWithPrev, pStd, pStdOut, p5k, pNuke));
+                }
+
+                string[] mockFavs = { "1.1.1.1:27015|一服", "2.2.2.2:27016|二服" };
+                string exactHit = FindServerContainingPlayerName("Daus", mockFavs, delegate(string h, int p)
+                {
+                    if (h == "1.1.1.1") return new List<string> { "Dauskwn", "Other" };
+                    if (h == "2.2.2.2") return new List<string> { "Someone", "daus" };
+                    return null;
+                });
+                string partHit = FindServerContainingPlayerName("Daus", mockFavs, delegate(string h, int p)
+                {
+                    if (h == "1.1.1.1") return new List<string> { "Dauskwn" };
+                    return new List<string>();
+                });
+                string missHit = FindServerContainingPlayerName("Nobody", mockFavs, delegate(string h, int p)
+                {
+                    return new List<string> { "Alice", "Bob" };
+                });
+                chk("自动跟随所在服：精确优先匹配、部分匹配兜底与未命中处理",
+                    exactHit == "2.2.2.2:27016" && partHit == "1.1.1.1:27015" && missHit == "",
+                    string.Format("exact={0} part={1} miss={2}", exactHit, partHit, missHit));
             }
 
             try { Directory.Delete(tmpDir, true); } catch { }

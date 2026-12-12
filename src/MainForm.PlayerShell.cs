@@ -353,8 +353,16 @@ public partial class MainForm
         if (pTimer != null)
         {
             string mm = CountdownOverlay.FormatMmSs(timerRemainSec);
-            pTimer.Text = timerRunning ? (timerPaused ? ("倒计时：" + mm + " (暂停)") : ("倒计时：" + mm)) : ("倒计时：" + mm);
-            pTimer.DotColor = timerRunning ? (timerPaused ? ThemePalette.Warning : ThemePalette.Accent) : ThemePalette.TextMuted;
+            if (timerAutoSync)
+            {
+                pTimer.Text = "自动倒计时：" + mm;
+                pTimer.DotColor = ThemePalette.Accent;
+            }
+            else
+            {
+                pTimer.Text = timerRunning ? (timerPaused ? ("倒计时：" + mm + " (暂停)") : ("倒计时：" + mm)) : ("倒计时：" + mm);
+                pTimer.DotColor = timerRunning ? (timerPaused ? ThemePalette.Warning : ThemePalette.Accent) : ThemePalette.TextMuted;
+            }
         }
         var pHk = statusPillBar.Find("hk");
         if (pHk != null)

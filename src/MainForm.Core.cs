@@ -18,7 +18,7 @@ using Windows.Storage.Streams;
 
 public partial class MainForm : Form
 {
-    public const string APP_VERSION = "V1.8.3";
+    public const string APP_VERSION = "V1.8.4";
 
     Overlay overlay;
     Toast toast;
@@ -51,6 +51,7 @@ public partial class MainForm : Form
     bool slotWatchOn = false;
     bool slotWatchSawConfirmFail = false;
     bool slotWatchCooldownExtended = false;
+    int slotWatchEndOcrChecks = 0;
     string slotWatchOcrBlockedReason = "";
     string lastOcrCapMethod = "";
     int slotWatchGen = 0;
@@ -63,17 +64,22 @@ public partial class MainForm : Form
     int slotWatchRounds = 0, slotWatchOkCount = 0, slotWatchFailCount = 0;
     string slotWatchLastEvent = "";
     int slotHasVip = 1;        // 0=无 VIP（避开 8 个预留位，需 >8 空位），1=有 VIP（≥1 空位，默认）
-    int slotPollIdx = 0;       // 0..2 -> 1000, 2000, 3000 ms
+    int slotPollIdx = 0;       // 0..3 -> 1000, 2000, 3000, 500 ms
     int slotAfterMode = 0;     // 0=停止, 1=失败后重试
     volatile bool isClosing = false;
     public static bool IsDark = false;
     int themeMode = 2;   // 0 = 跟随系统，1 = 夜间深色，2 = 护眼浅色（默认）
     Panel pTimerPanel, pTimerDiv1, pTimerDiv2;
     TimelineCanvas timerTimeline;
-    CheckBox chkTimerCard;
+    CheckBox chkTimerEventPreview;
     CountdownOverlay timerOverlay;
     bool timerRunning = false, timerPaused = false;
     bool timerUseCard = false;
+    bool timerAutoSync = false, timerShowEventPreview = false;
+    int timerAutoOffsetSec = -10;
+    string timerAutoServerAddr = "";
+    long lastTimerAutoUiSec = -1;
+    DateTime timerAutoPulseEpoch = DateTime.Now;
     float timerPulseAlpha = 1.0f;
     DateTime timerEndAt = DateTime.MinValue, timerStartedAt = DateTime.MinValue;
     double timerPausedRemainMs = 0;
@@ -84,14 +90,15 @@ public partial class MainForm : Form
     List<TimerChainPreset> timerPresets = TimerChainPreset.CreateDefaultPresets();
     int activePresetIdx = 0;
     List<TimerChainNode> timerNodes = new List<TimerChainNode>();
+    List<TimerChainNode> timerAutoNodes = new List<TimerChainNode>();
     int timerActiveColorIdx = 0, timerActiveFlash = 0;
-    string timerActiveLabel = "", lastTimerOverlayLabel = "";
+    string timerActiveLabel = "", lastTimerOverlayLabel = "", lastTimerPreviewText = "";
     bool timerFlashDim = false;
-    Button btnTimerStart, btnTimerPause, btnTimerVis, btnTimerAddPreset, btnTimerResetPos;
+    Button btnTimerStart, btnTimerPause, btnTimerVis, btnTimerAddPreset, btnTimerAppearance;
     Button btnChainAdd, btnChainEdit, btnChainDel, btnChainClear;
-    Label lblTimerBig, lblTimerState, lblTimerHint, lblTimerChainTitle;
-    NumericUpDown nTimerMin, nTimerSec, nTimerFont, nTimerOffX, nTimerOffY;
-    ComboBox cmbTimerColor, cmbTimerAnchor;
+    Label lblTimerBig, lblTimerState, lblTimerHint, lblTimerChainTitle, lblTimerAutoSrv, lblTimerAutoOffset, lblTimerAutoOffsetUnit;
+    NumericUpDown nTimerMin, nTimerSec, nTimerAutoOffset;
+    ComboBox cmbTimerAutoSrv;
     FlowLayoutPanel flpTimerPresets;
     BufferedListView lvTimerChain;
     bool suppressTimerCtrl = false;
@@ -138,11 +145,17 @@ public partial class MainForm : Form
     // ===== 关于 / 自动更新 =====
     public const string UPDATE_URL_DEFAULT = "https://rx-tools.pages.dev/version.json";
     public const string APP_EDITION_SUFFIX = "";
-    public const string APP_VERSION_NUM = "1.8.3";
-    public const string APP_BUILD_DATE = "2026-12-10";
+    public const string APP_VERSION_NUM = "1.8.4";
+    public const string APP_BUILD_DATE = "2026-12-11";
     string updateUrl = UPDATE_URL_DEFAULT;
     Control aboutPage, customPage, settingsPage;
     string dataRootDir = "";
+    string mySteamName = "";
+    const string TIMER_AUTO_FOLLOW_SENTINEL = "__AUTO_FOLLOW__";
+    string timerResolvedAutoAddr = "";
+    DateTime lastTimerAutoScanAt = DateTime.MinValue;
+    int timerAutoScanBusy = 0;
+    string timerAutoScanNote = "";
     Panel changelogHost;
     Label lblUpdState;
     string updLatestNotes = "";
@@ -1354,7 +1367,7 @@ public partial class MainForm : Form
             }
         }
 
-        if (timerRunning && !timerPaused)
+        if (!timerAutoSync && timerRunning && !timerPaused)
         {
             int rem = (int)Math.Ceiling((timerEndAt - DateTime.Now).TotalSeconds);
             if (rem <= 0)
@@ -1412,6 +1425,36 @@ public partial class MainForm : Form
                 }
             }
         }
+        else if (timerAutoSync)
+        {
+            long secNow = (long)(System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
+            bool secChanged = (secNow != lastTimerAutoUiSec);
+            if (secChanged)
+            {
+                lastTimerAutoUiSec = secNow;
+                SyncTimerFromServerStatus(false);
+            }
+            else if (timerActiveFlash > 0)
+            {
+                double periodMs = (timerActiveFlash == 3) ? 360.0 : ((timerActiveFlash == 2) ? 900.0 : 2000.0);
+                double elapsedMs = Math.Max(0.0, (DateTime.Now - timerAutoPulseEpoch).TotalMilliseconds);
+                double phase = (elapsedMs % periodMs) / periodMs;
+                float wantPulse = (float)(0.65 + 0.35 * Math.Cos(phase * Math.PI * 2.0));
+                bool wantDim = (wantPulse < 0.55f);
+                if (Math.Abs(wantPulse - timerPulseAlpha) >= 0.008f || wantDim != timerFlashDim)
+                {
+                    timerFlashDim = wantDim;
+                    timerPulseAlpha = wantPulse;
+                    if (timerOverlay != null)
+                    {
+                        timerOverlay.FlashDim = timerFlashDim;
+                        timerOverlay.PulseAlpha = timerPulseAlpha;
+                        timerOverlay.Invalidate();
+                    }
+                    UpdateTimerFlashPreview();
+                }
+            }
+        }
 
         bool needOverlay = (overlay != null && overlay.Visible);
         bool needTimer = (timerOverlay != null && timerOverlay.Visible);
@@ -1448,9 +1491,12 @@ public partial class MainForm : Form
             {
                 TickSlotWatch();
                 // 选用“失败后重试”进入 35 秒冷却时强制启用后台识屏防误踢，不依赖古法模式的独立勾选框
-                if (slotWatchCooldownUntilTicks > 0 && (DateTime.Now - tapOcrAt).TotalSeconds >= 2.0)
+                if (slotWatchCooldownUntilTicks > 0)
                 {
-                    TriggerOcrCheckAsync();
+                    int cdRem = SlotWatchCooldownRemainSec();
+                    double ocrInt = (cdRem <= 6 && slotWatchEndOcrChecks < 2) ? 1.5 : 2.0;
+                    if ((DateTime.Now - tapOcrAt).TotalSeconds >= ocrInt)
+                        TriggerOcrCheckAsync();
                 }
             }
             else if (!typingOn)
@@ -1524,19 +1570,26 @@ public partial class MainForm : Form
                 }
             }
         }
-        if (!isClosing && Visible && pJoinPanel != null && pJoinPanel.Visible)
+        bool joinVisible = (!isClosing && Visible && pJoinPanel != null && pJoinPanel.Visible);
+        if (!isClosing && (joinVisible || timerAutoSync))
         {
             double srvPollSec = srvStatusFallbackMode ? 30.0 : 20.0;
             if ((DateTime.Now - lastSrvStatusAt).TotalSeconds >= srvPollSec)
                 RefreshServerStatusAsync(false);
-            if (srvRoundMap.Count > 0)
+            if (timerAutoSync && IsTimerAutoFollowMode()
+                && !string.IsNullOrWhiteSpace(mySteamName)
+                && (DateTime.Now - lastTimerAutoScanAt).TotalSeconds >= 30.0)
             {
-                long secNow = (long)(System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
-                if (secNow != lastRoundUiSec)
-                {
-                    lastRoundUiSec = secNow;
-                    RefreshSrvRoundCells();
-                }
+                RefreshTimerAutoFollowServerAsync(false);
+            }
+        }
+        if (joinVisible && srvRoundMap.Count > 0)
+        {
+            long secNow = (long)(System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
+            if (secNow != lastRoundUiSec)
+            {
+                lastRoundUiSec = secNow;
+                RefreshSrvRoundCells();
             }
         }
         RefreshUi(false);
