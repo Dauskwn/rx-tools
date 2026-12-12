@@ -15,9 +15,20 @@ public class NavItem
     public bool Visible = true;
 }
 
-/// <summary>
-/// 现代可折叠左侧导航轨（展开 172px / 图标模式 54px），纯 GDI+ 双缓冲，零依赖。
-/// </summary>
+// 过渡中工作区只平移，避免每一帧都重新测量指令行、排列卡片和调整列表列宽。
+internal sealed class NavWorkspace : Panel
+{
+    readonly NavRail rail;
+    internal NavWorkspace(NavRail rail) { this.rail = rail; }
+
+    protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+    {
+        if (rail != null && rail.Sliding && Parent != null && Dock == DockStyle.Fill)
+            width = Math.Max(width, Parent.ClientSize.Width - NavRail.CollapsedW);
+        base.SetBoundsCore(x, y, width, height, specified);
+    }
+}
+
 public class NavRail : Control
 {
     public readonly List<NavItem> Items = new List<NavItem>();
@@ -26,8 +37,15 @@ public class NavRail : Control
     public event Action<string> SelectionChanged;
     public event EventHandler CollapseToggled;
 
-    const int ExpandedW = 172;
-    const int CollapsedW = 54;
+    const int ExpandedW = 148;
+    internal const int CollapsedW = 52;
+    internal bool Sliding { get { return slide.Enabled; } }
+    bool compact;
+    bool userCollapsed;
+    readonly Timer slide = new Timer { Interval = 15 };
+    readonly System.Diagnostics.Stopwatch slideClock = new System.Diagnostics.Stopwatch();
+    int slideFrom, slideDuration;
+    Rectangle[] expandedRects = new Rectangle[0];
     const int ItemH = 34;
     const int GroupH = 24;
     const int ToggleBtnH = 34;
@@ -48,6 +66,14 @@ public class NavRail : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Width = ExpandedW;
+        slide.Tick += delegate
+        {
+            double t = Math.Min(1, slideClock.Elapsed.TotalMilliseconds / slideDuration);
+            int next = PreferredWidth + (int)Math.Round((slideFrom - PreferredWidth) * (1 - t) * (1 - t));
+            if (next == PreferredWidth) { slide.Stop(); slideClock.Stop(); }
+            if (Width != next) Width = next;
+            else if (!slide.Enabled && Parent != null) Parent.PerformLayout();
+        };
         fItem = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
         fItemBold = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold);
         fGroup = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Bold);
@@ -61,11 +87,37 @@ public class NavRail : Control
 
     public void SetCollapsed(bool col)
     {
-        if (Collapsed == col) return;
-        Collapsed = col;
-        Width = PreferredWidth;
-        Invalidate();
+        if (userCollapsed == col) return;
+        userCollapsed = col;
+        ApplyWidth(true);
         if (CollapseToggled != null) CollapseToggled(this, EventArgs.Empty);
+    }
+
+    public bool UserCollapsed { get { return userCollapsed; } }
+
+    public void FitWindow(int width)
+    {
+        compact = width < ExpandedW + 752;
+        ApplyWidth(false);
+    }
+
+    void ApplyWidth(bool animate)
+    {
+        if (Collapsed == (compact || userCollapsed) && (animate || !slide.Enabled)) return;
+        Collapsed = compact || userCollapsed;
+        slide.Stop();
+        lastTipText = "";
+        tip.SetToolTip(this, "");
+        if (animate && Visible && IsHandleCreated && Width != PreferredWidth && SystemInformation.IsMenuAnimationEnabled)
+        {
+            slideFrom = Width;
+            slideDuration = Math.Max(45, 140 * Math.Abs(PreferredWidth - Width) / (ExpandedW - CollapsedW));
+            slideClock.Restart();
+            slide.Start();
+        }
+        else if (Width != PreferredWidth) Width = PreferredWidth;
+        else if (Parent != null) Parent.PerformLayout();
+        Invalidate();
     }
 
     public void SelectKey(string key, bool raiseEvent)
@@ -84,12 +136,12 @@ public class NavRail : Control
         return null;
     }
 
-    int CalcNeededHeight(int topCount, int topGroups, int botCount, int itemH, int groupH, int toggleH, int rowGap, int groupGap, int colGap)
+    int CalcNeededHeight(int topCount, int topGroups, int botCount, int itemH, int groupH, int toggleH, int rowGap, int groupGap, int colGap, bool collapsed)
     {
         int hTop = topCount * (itemH + rowGap);
         if (topGroups > 0)
         {
-            if (!Collapsed) hTop += topGroups * groupH + (topGroups - 1) * groupGap;
+            if (!collapsed) hTop += topGroups * groupH + (topGroups - 1) * groupGap;
             else hTop += (topGroups - 1) * colGap;
         }
         int hBot = botCount * (itemH + rowGap) + toggleH + 14;
@@ -98,13 +150,35 @@ public class NavRail : Control
 
     void ComputeRects()
     {
+        if (!slide.Enabled) { LayoutItems(Collapsed); return; }
+        // 绘制和命中测试共享当前位置，组标题收起时图标也随之平移。
+        LayoutItems(false);
+        if (expandedRects.Length != Items.Count) expandedRects = new Rectangle[Items.Count];
+        Array.Copy(itemRects, expandedRects, Items.Count);
+        int groupHeight = curGroupH;
+        Rectangle toggle = toggleRect;
+        LayoutItems(true);
+        double progress = (Width - CollapsedW) / (double)(ExpandedW - CollapsedW);
+        curGroupH = (int)Math.Round(groupHeight * progress);
+        for (int i = 0; i < Items.Count; i++) itemRects[i] = SlideRect(itemRects[i], expandedRects[i], progress);
+        toggleRect = SlideRect(toggleRect, toggle, progress);
+    }
+
+    static Rectangle SlideRect(Rectangle a, Rectangle b, double t)
+    {
+        return new Rectangle(a.X, a.Y + (int)Math.Round((b.Y - a.Y) * t), a.Width,
+            a.Height + (int)Math.Round((b.Height - a.Height) * t));
+    }
+
+    void LayoutItems(bool collapsed)
+    {
         int n = Items.Count;
         if (itemRects.Length != n) itemRects = new Rectangle[n];
         for (int i = 0; i < n; i++) itemRects[i] = Rectangle.Empty;
 
         int w = ClientSize.Width;
         int h = ClientSize.Height;
-        int padX = Collapsed ? 7 : 8;
+        int padX = collapsed ? 7 : 8;
         int rowW = Math.Max(20, w - padX * 2);
 
         int topCount = 0, topGroups = 0, botCount = 0;
@@ -129,17 +203,17 @@ public class NavRail : Control
         int effGroupGap = 6;
         int effColGap = 8;
         int avail = Math.Max(120, h - 48 - 6);
-        if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap) > avail)
+        if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap, collapsed) > avail)
         {
             effRowGap = 1;
             effGroupGap = 2;
             effColGap = 4;
-            while (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap) > avail
+            while (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap, collapsed) > avail
                    && (effItemH > 20 || effGroupH > 15 || effToggleH > 26))
             {
                 if (effItemH > 20) effItemH--;
-                if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap) > avail && effGroupH > 15) effGroupH--;
-                if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap) > avail && effToggleH > 26) effToggleH--;
+                if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap, collapsed) > avail && effGroupH > 15) effGroupH--;
+                if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap, collapsed) > avail && effToggleH > 26) effToggleH--;
             }
         }
         curGroupH = effGroupH;
@@ -154,8 +228,8 @@ public class NavRail : Control
             if (!it.Visible || it.Group == "BOTTOM") continue;
             if (!string.IsNullOrEmpty(it.Group) && it.Group != lastGroup)
             {
-                if (lastGroup != null) yTop += Collapsed ? effColGap : effGroupGap;
-                if (!Collapsed) yTop += effGroupH;
+                if (lastGroup != null) yTop += collapsed ? effColGap : effGroupGap;
+                if (!collapsed) yTop += effGroupH;
                 lastGroup = it.Group;
             }
             itemRects[i] = new Rectangle(padX, yTop, rowW, effItemH);
@@ -191,17 +265,18 @@ public class NavRail : Control
             g.DrawLine(sep, w - 1, 0, w - 1, h);
 
         // 顶部品牌标记
-        int bx = Collapsed ? (w - 26) / 2 : 12;
+        bool iconsOnly = w <= CollapsedW;
+        int bx = iconsOnly ? 13 : 12;
         Rectangle logoRc = new Rectangle(bx, 11, 26, 26);
         using (var lb = new SolidBrush(ThemePalette.Accent))
             Native.FillRoundedRect(g, lb, logoRc, 7);
         TextRenderer.DrawText(g, "RX", fBrand, logoRc, Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
-        if (!Collapsed)
+        if (w > 60)
         {
             string navBrandTitle = "RX 工具箱";
-            string navBrandSub = MainForm.APP_VERSION + " 玩家版";
+            string navBrandSub = AppInfo.APP_VERSION + " 玩家版";
             TextRenderer.DrawText(g, navBrandTitle, fBrand, new Rectangle(44, 9, w - 52, 18), ThemePalette.TextPrimary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             TextRenderer.DrawText(g, navBrandSub, fBadge, new Rectangle(44, 25, w - 52, 14), ThemePalette.TextMuted,
@@ -219,7 +294,7 @@ public class NavRail : Control
 
             if (it.Group != "BOTTOM" && !string.IsNullOrEmpty(it.Group) && it.Group != lastGroup)
             {
-                if (!Collapsed)
+                if (!iconsOnly && curGroupH >= 15)
                 {
                     Rectangle gr = new Rectangle(14, rc.Y - curGroupH + 3, w - 24, curGroupH - 3);
                     TextRenderer.DrawText(g, it.Group, fGroup, gr, ThemePalette.TextMuted,
@@ -254,14 +329,14 @@ public class NavRail : Control
 
             Color iconCol = sel ? ThemePalette.Accent : (hov ? ThemePalette.TextPrimary : ThemePalette.TextSecondary);
             if (it.Icon == NavIconKind.Star && sel) iconCol = ThemePalette.StarActive;
-            int iconX = Collapsed ? (rc.X + (rc.Width - 16) / 2) : (rc.X + 11);
+            int iconX = rc.X + 11;
             Rectangle iconRc = new Rectangle(iconX, rc.Y + (rc.Height - 16) / 2, 16, 16);
             UiIcons.Draw(g, it.Icon, iconRc, iconCol, sel && it.Icon == NavIconKind.Star);
 
-            if (!Collapsed)
+            if (w >= 74)
             {
                 int rightKeep = 8;
-                if (it.BadgeCount > 0)
+                if (it.BadgeCount > 0 && TextRenderer.MeasureText(it.Text, fItemBold).Width + TextRenderer.MeasureText(it.BadgeCount.ToString(), fBadge).Width + 54 <= rc.Width)
                 {
                     string cnt = it.BadgeCount.ToString();
                     Size csz = TextRenderer.MeasureText(cnt, fBadge);
@@ -282,7 +357,7 @@ public class NavRail : Control
                 }
 
                 Color fg = sel ? ThemePalette.AccentSoftFg : (hov ? ThemePalette.TextPrimary : ThemePalette.TextSecondary);
-                Rectangle tr = new Rectangle(rc.X + 34, rc.Y, Math.Max(20, rc.Width - 34 - rightKeep), rc.Height);
+                Rectangle tr = new Rectangle(rc.X + 34, rc.Y, Math.Max(20, (slide.Enabled ? ExpandedW - 16 : rc.Width) - 34 - rightKeep), rc.Height);
                 TextRenderer.DrawText(g, it.Text ?? "", sel ? fItemBold : fItem, tr, fg,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
@@ -303,10 +378,10 @@ public class NavRail : Control
                 using (var hb = new SolidBrush(ThemePalette.Hover))
                     Native.FillRoundedRect(g, hb, toggleRect, 7);
             }
-            int ix = Collapsed ? (toggleRect.X + (toggleRect.Width - 16) / 2) : (toggleRect.X + 11);
+            int ix = toggleRect.X + 11;
             UiIcons.Draw(g, NavIconKind.SidebarToggle, new Rectangle(ix, toggleRect.Y + (toggleRect.Height - 16) / 2, 16, 16),
                 hoverToggle ? ThemePalette.TextPrimary : ThemePalette.TextMuted, false);
-            if (!Collapsed)
+            if (w > 60)
             {
                 TextRenderer.DrawText(g, "收起导航栏", fItem,
                     new Rectangle(toggleRect.X + 34, toggleRect.Y, toggleRect.Width - 40, toggleRect.Height),
@@ -338,7 +413,7 @@ public class NavRail : Control
             }
             else if (nextTog)
             {
-                wantTip = Collapsed ? "展开左侧导航栏" : "收起为图标模式";
+                wantTip = compact ? "窗口较窄，点击查看所有页面" : Collapsed ? "展开导航栏" : "收起导航栏";
             }
             if (wantTip != lastTipText)
             {
@@ -368,6 +443,19 @@ public class NavRail : Control
         ComputeRects();
         if (toggleRect.Contains(e.Location))
         {
+            if (compact)
+            {
+                var pages = new ContextMenuStrip();
+                foreach (NavItem item in Items)
+                {
+                    if (!item.Visible) continue;
+                    string key = item.Key;
+                    pages.Items.Add(item.Text, null, delegate { SelectKey(key, true); });
+                }
+                pages.Closed += delegate { BeginInvoke((MethodInvoker)pages.Dispose); };
+                pages.Show(this, e.Location);
+                return;
+            }
             SetCollapsed(!Collapsed);
             return;
         }
@@ -385,6 +473,7 @@ public class NavRail : Control
     {
         if (disposing)
         {
+            slide.Dispose();
             if (fItem != null) { fItem.Dispose(); fItem = null; }
             if (fItemBold != null) { fItemBold.Dispose(); fItemBold = null; }
             if (fGroup != null) { fGroup.Dispose(); fGroup = null; }
@@ -542,6 +631,7 @@ public class RxSegmentedControl : Control
 /// </summary>
 public class TimelineCanvas : Control
 {
+    public bool AutoSync;
     public int TotalSeconds = 1080;
     public int RemainingSeconds = 1080;
     public bool IsRunning = false;
@@ -586,7 +676,7 @@ public class TimelineCanvas : Control
 
     bool InTrackHitArea(Point pt)
     {
-        return pt.X >= TrackPadL - 10 && pt.X <= ClientSize.Width - TrackPadR + 10
+        return !AutoSync && pt.X >= TrackPadL - 10 && pt.X <= ClientSize.Width - TrackPadR + 10
             && pt.Y >= TrackY - 6 && pt.Y <= TrackY + TrackH + 14;
     }
 
@@ -681,19 +771,24 @@ public class TimelineCanvas : Control
         if (tot % step != 0) DrawTickAt(g, 0, padL, trackW, trackY + trackH);
 
         // 3. 当前实时进度游标
+        if (!AutoSync || IsRunning) DrawCursor(g, trackY, trackH, padL, trackW);
+        string title = AutoSync ? (IsRunning ? "时间轴 · 随服务器同步" : "时间轴 · 等待同步")
+            : "拖动时间轴调整进度" + (n > 0 ? " · 点击标记查看事件" : "");
+        TextRenderer.DrawText(g, title, fTag, new Rectangle(8, 2, w - 16, 14), ThemePalette.TextMuted,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    }
+
+    void DrawCursor(Graphics g, int trackY, int trackH, int padL, int trackW)
+    {
         float curX = SecToX(RemainingSeconds, padL, trackW);
         int cx = (int)Math.Round(curX);
-        Color curCol = IsRunning ? ThemePalette.Danger : ThemePalette.Accent;
+        Color curCol = IsRunning ? ThemePalette.Success : ThemePalette.Accent;
         using (var cp = new Pen(curCol, 2f))
             g.DrawLine(cp, cx, trackY - 4, cx, trackY + trackH + 3);
         Point[] tri = new Point[] { new Point(cx - 4, trackY - 5), new Point(cx + 4, trackY - 5), new Point(cx, trackY) };
         using (var tb = new SolidBrush(curCol))
             g.FillPolygon(tb, tri);
 
-        // 右上角轻提示
-        string title = (n == 0) ? "时间轴 · 可拖动进度（当前方案暂无事件）" : ("时间轴 · 共 " + n + " 个事件（可拖动进度，悬停/点击标钉）");
-        TextRenderer.DrawText(g, title, fTag, new Rectangle(8, 2, w - 16, 14), ThemePalette.TextMuted,
-            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }
 
     void DrawTickAt(Graphics g, int sec, int padL, int trackW, int yTop)
@@ -831,6 +926,15 @@ public class CustomPhraseCard : Control
     public string CustomBadgeText = "";
     public int CustomBadgeTone = 0; // 0=蓝(本地静图) 1=绿(直链) 2=琥珀(GIF动图)
     public event MouseEventHandler CardRightClick;
+    internal bool Starred;
+    internal event Action ToggleStar;
+    internal event Action<CustomEntry> MoveHere;
+    [ThreadStatic] static CustomEntry draggedCard;
+    [ThreadStatic] static int draggedIndex;
+    internal int StoreIndex;
+    bool dropTarget;
+    Point pressPoint;
+    bool starPress;
 
     bool hovered = false;
     bool pressed = false;
@@ -862,6 +966,11 @@ public class CustomPhraseCard : Control
             Native.FillRoundedRect(g, br, card, 8);
         using (var pen = new Pen(border, hovered ? 1.2f : 1f))
             Native.DrawRoundedRect(g, pen, card, 8);
+        if (dropTarget)
+        {
+            int y = draggedIndex < StoreIndex ? h - 2 : 2;
+            using (var marker = new Pen(ThemePalette.Accent, 3)) g.DrawLine(marker, 8, y, w - 8, y);
+        }
 
         // 左侧色条
         using (var sb = new SolidBrush(StripeColor))
@@ -922,7 +1031,8 @@ public class CustomPhraseCard : Control
         }
 
         // 标题
-        int tagReserve = (tagTxt.Length > 0) ? 66 : 8;
+        int tagReserve = (tagTxt.Length > 0) ? 94 : 32;
+        if (ToggleStar != null) UiIcons.Draw(g, NavIconKind.Star, new Rectangle(w - 25, 11, 16, 16), Starred ? ThemePalette.StarActive : ThemePalette.TextMuted, Starred);
         TextRenderer.DrawText(g, TitleText ?? "", fTitle,
             new Rectangle(textX, 9, Math.Max(32, w - textX - 4 - tagReserve), 22), ThemePalette.TextPrimary,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
@@ -930,7 +1040,7 @@ public class CustomPhraseCard : Control
         // 右上角微标签
         if (tagTxt.Length > 0)
         {
-            Rectangle trc = new Rectangle(w - 64, 10, 56, 18);
+            Rectangle trc = new Rectangle(w - 90, 10, 56, 18);
             using (var tb = new SolidBrush(tagBg))
                 Native.FillRoundedRect(g, tb, trc, 4);
             TextRenderer.DrawText(g, tagTxt, fTag, trc, tagFg,
@@ -942,7 +1052,7 @@ public class CustomPhraseCard : Control
         if (prev.Length == 0) prev = "（空内容）";
         if (prev.Length > 140) prev = prev.Substring(0, 140) + "…";
         TextRenderer.DrawText(g, prev, fPreview,
-            new Rectangle(textX, 34, Math.Max(32, w - textX - 10), h - 42), ThemePalette.TextSecondary,
+            new Rectangle(textX, h < 64 ? 30 : 34, Math.Max(32, w - textX - 10), h < 64 ? 21 : h - 42), ThemePalette.TextSecondary,
             TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
@@ -950,7 +1060,7 @@ public class CustomPhraseCard : Control
     protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); }
+        if (e.Button == MouseButtons.Left) { pressPoint = e.Location; starPress = e.X >= Width - 32 && e.Y < 35; pressed = true; Invalidate(); }
         else if (pressed) { pressed = false; Invalidate(); }
         base.OnMouseDown(e);
     }
@@ -959,9 +1069,43 @@ public class CustomPhraseCard : Control
         bool leftClick = pressed && (e.Button == MouseButtons.Left) && ClientRectangle.Contains(e.Location);
         if (pressed) { pressed = false; Invalidate(); }
         base.OnMouseUp(e);
-        if (leftClick) OnClick(e);
+        if (leftClick && starPress && ToggleStar != null) { if (e.X >= Width - 32 && e.Y < 35) ToggleStar(); }
+        else if (leftClick) OnClick(e);
         if (e.Button == MouseButtons.Right && CardRightClick != null)
             CardRightClick(this, e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!pressed || starPress || !(Tag is CustomEntry) || MoveHere == null || e.Button != MouseButtons.Left) return;
+        if (Math.Abs(e.X - pressPoint.X) + Math.Abs(e.Y - pressPoint.Y) < 8) return;
+        pressed = false;
+        draggedCard = (CustomEntry)Tag;
+        draggedIndex = StoreIndex;
+        try { DoDragDrop(new DataObject("RX.CardId", draggedCard.Id), DragDropEffects.Move); }
+        finally { draggedCard = null; }
+    }
+
+    protected override void OnDragEnter(DragEventArgs e)
+    {
+        base.OnDragEnter(e);
+        if (MoveHere != null && draggedCard != null && draggedCard != Tag && e.Data.GetDataPresent("RX.CardId", false))
+        {
+            e.Effect = DragDropEffects.Move; dropTarget = true; Invalidate();
+        }
+    }
+
+    protected override void OnDragLeave(EventArgs e)
+    {
+        dropTarget = false; Invalidate(); base.OnDragLeave(e);
+    }
+
+    protected override void OnDragDrop(DragEventArgs e)
+    {
+        dropTarget = false; Invalidate();
+        base.OnDragDrop(e);
+        if (MoveHere != null && draggedCard != null && draggedCard != Tag && e.Data.GetDataPresent("RX.CardId", false)) MoveHere(draggedCard);
     }
 
     protected override void Dispose(bool disposing)
@@ -1058,11 +1202,11 @@ public class StatusPillBar : Control
             Pill p = Pills[i];
             if (p.Bounds.IsEmpty || p.Bounds.Right < 0 || p.Bounds.Left > ClientSize.Width) continue;
             bool hov = (i == hoverIdx && p.OnClick != null);
-            Color bg = hov ? ThemePalette.Hover : ThemePalette.Surface;
-            using (var br = new SolidBrush(bg))
-                Native.FillRoundedRect(g, br, p.Bounds, 6);
-            using (var bp = new Pen(hov ? ThemePalette.Accent : ThemePalette.BorderSubtle, 1f))
-                Native.DrawRoundedRect(g, bp, p.Bounds, 6);
+            if (hov)
+                using (var br = new SolidBrush(ThemePalette.Hover)) Native.FillRoundedRect(g, br, p.Bounds, 5);
+            if (i > 0 && !p.RightAlign)
+                using (var bp = new Pen(ThemePalette.Border, 1f))
+                    g.DrawLine(bp, p.Bounds.Left - 3, p.Bounds.Top + 6, p.Bounds.Left - 3, p.Bounds.Bottom - 6);
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var db = new SolidBrush(p.DotColor))

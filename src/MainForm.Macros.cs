@@ -330,6 +330,22 @@ public partial class MainForm
     Button btnMacroStopAll, btnMacroAdd, btnMacroEdit, btnMacroDel, btnMacroReset;
     BufferedListView lvMacros;
     bool suppressMacroCheckEvent = false;
+    bool macroWaitingGame;
+    readonly HashSet<int> macroConflicts = new HashSet<int>();
+
+    static string TriggerConflict(int vk, int mod, List<KeyMacroItem> rules, int skip, int[] keys, int[] mods)
+    {
+        if (IsReservedHotkey(vk, mod)) return "热键总开关";
+        for (int i = 0; i < keys.Length; i++)
+            if (keys[i] == vk && mods[i] == mod) return "工具箱热键「" + HKFunc[i] + "」";
+        for (int i = 0; i < rules.Count; i++)
+        {
+            KeyMacroItem other = rules[i];
+            if (i != skip && other != null && other.Enabled && other.TriggerVk == vk && other.TriggerMod == mod)
+                return "规则「" + other.Name + "」";
+        }
+        return "";
+    }
 
     void EnsureMacroRuntimeArrays()
     {
@@ -462,6 +478,7 @@ public partial class MainForm
         }
 
         bool allowFg = !macrosGameOnly || IsGameForegroundProcess();
+        if (activeNavKey == "macros" && macroWaitingGame == allowFg) RefreshMacroListUi();
         if (!allowFg)
         {
             if (HasAnyActiveMacro()) ReleaseAllActiveMacros("leave-game");
@@ -525,7 +542,7 @@ public partial class MainForm
         for (int i = 0; i < keyMacros.Count; i++)
         {
             KeyMacroItem m = keyMacros[i];
-            if (m == null || !m.Enabled || m.TriggerVk <= 0 || m.TargetVks == null || m.TargetVks.Count == 0)
+            if (m == null || !m.Enabled || macroConflicts.Contains(i) || m.TriggerVk <= 0 || m.TargetVks == null || m.TargetVks.Count == 0)
             {
                 prevMacroDown[i] = false;
                 if (macroActive[i])
@@ -616,7 +633,7 @@ public partial class MainForm
         pMacroPanel.Controls.Add(chkMacrosEnabled);
 
         chkMacrosGameOnly = new CheckBox();
-        chkMacrosGameOnly.Text = "仅在 GMod 游戏前台生效（切出自动松键）";
+        chkMacrosGameOnly.Text = "仅在 GMod 前台生效";
         chkMacrosGameOnly.Font = TrackFont("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
         chkMacrosGameOnly.AutoSize = true;
         chkMacrosGameOnly.Checked = macrosGameOnly;
@@ -641,7 +658,7 @@ public partial class MainForm
         lblMacroStatus.SetBounds(430, 11, 210, 24);
         pMacroPanel.Controls.Add(lblMacroStatus);
 
-        btnMacroStopAll = new Button();
+        btnMacroStopAll = new ToolActionButton();
         btnMacroStopAll.Text = "全部停止";
         btnMacroStopAll.Font = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Regular);
         btnMacroStopAll.ForeColor = Color.FromArgb(180, 40, 40);
@@ -659,8 +676,9 @@ public partial class MainForm
         lvMacros.FullRowSelect = true;
         lvMacros.CheckBoxes = true;
         lvMacros.MultiSelect = false;
-        lvMacros.GridLines = true;
+        lvMacros.GridLines = false;
         lvMacros.HideSelection = false;
+        lvMacros.ShowItemToolTips = true;
         lvMacros.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
         lvMacros.Columns.Add("规则名称", 156);
         lvMacros.Columns.Add("触发键", 104);
@@ -679,7 +697,7 @@ public partial class MainForm
                 SyncMacroHeldKeys();
             }
             SaveSettings();
-            RefreshMacroListUi();
+            SafeBeginInvoke(RefreshMacroListUi);
         };
         lvMacros.DoubleClick += delegate { EditSelectedMacro(); };
         lvMacros.SelectedIndexChanged += delegate { UpdateMacroActionButtons(); };
@@ -700,14 +718,14 @@ public partial class MainForm
         btnMacroAdd.Click += delegate { AddNewMacro(); };
         pMacroPanel.Controls.Add(btnMacroAdd);
 
-        btnMacroEdit = new Button();
+        btnMacroEdit = new ToolActionButton();
         btnMacroEdit.Text = "编辑…";
         btnMacroEdit.Font = TrackFont("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
         btnMacroEdit.SetBounds(132, 360, 86, 30);
         btnMacroEdit.Click += delegate { EditSelectedMacro(); };
         pMacroPanel.Controls.Add(btnMacroEdit);
 
-        btnMacroDel = new Button();
+        btnMacroDel = new ToolActionButton();
         btnMacroDel.Text = "删除";
         btnMacroDel.Font = TrackFont("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
         btnMacroDel.ForeColor = Color.FromArgb(180, 40, 40);
@@ -734,7 +752,7 @@ public partial class MainForm
         pMacroPanel.Controls.Add(btnMacroReset);
 
         lblMacroHint = new Label();
-        lblMacroHint.Text = "提示：勾选规则即可启用。默认按 = 开启自动奔跑（按住 W + Shift），再按 = 或按 S / 切出游戏窗口会自动松键；可随时点“编辑”自由增减搭配按键。";
+        lblMacroHint.Text = "勾选规则后，按触发键执行。点击「全部停止」可立即松开所有由工具箱按住的按键。";
         lblMacroHint.Font = TrackFont("Microsoft YaHei UI", 8.8f, FontStyle.Regular);
         lblMacroHint.ForeColor = Color.FromArgb(100, 112, 128);
         lblMacroHint.AutoEllipsis = true;
@@ -766,7 +784,7 @@ public partial class MainForm
             btnMacroStopAll.SetBounds(w - padX - 96, 9, 96, 28);
         if (lblMacroStatus != null && chkMacrosGameOnly != null && btnMacroStopAll != null)
         {
-            int stLeft = Math.Max(chkMacrosGameOnly.Right + 10, 430);
+            int stLeft = chkMacrosGameOnly.Right + 10;
             int stW = Math.Max(80, btnMacroStopAll.Left - stLeft - 10);
             lblMacroStatus.SetBounds(stLeft, 11, stW, 24);
         }
@@ -786,14 +804,22 @@ public partial class MainForm
 
         if (lvMacros.Columns.Count >= 5)
         {
-            int c0 = 152, c1 = 104, c2 = 88, c4 = 106;
-            int c3 = Math.Max(140, lvW - c0 - c1 - c2 - c4 - 24);
+            int c0 = lvW < 740 ? 134 : 160, c1 = lvW < 740 ? 124 : 148, c2 = 150, c4 = 108;
+            int c3 = Math.Max(100, lvW - c0 - c1 - c2 - c4 - 24);
             lvMacros.Columns[0].Width = c0;
             lvMacros.Columns[1].Width = c1;
             lvMacros.Columns[2].Width = c2;
             lvMacros.Columns[3].Width = c3;
             lvMacros.Columns[4].Width = c4;
         }
+    }
+
+    string MacroSummary()
+    {
+        if (!macrosEnabled) return "自定义按键已关闭";
+        if (hotkeysOff) return "热键已暂停";
+        return "已勾选 " + CountEnabledMacros() + " / " + keyMacros.Count + " 条规则 · "
+            + (macroConflicts.Count > 0 ? macroConflicts.Count + " 条冲突" : macrosGameOnly ? "仅限游戏" : "所有程序");
     }
 
     int CountEnabledMacros()
@@ -824,6 +850,20 @@ public partial class MainForm
     void RefreshMacroListUi()
     {
         EnsureMacroRuntimeArrays();
+        macroWaitingGame = macrosGameOnly && !IsGameForegroundProcess();
+        macroConflicts.Clear();
+        bool release = false;
+        for (int i = 0; i < keyMacros.Count; i++)
+        {
+            var m = keyMacros[i];
+            if (m == null || !m.Enabled || TriggerConflict(m.TriggerVk, m.TriggerMod, keyMacros, i, hkVk, hkMod).Length == 0) continue;
+            macroConflicts.Add(i);
+            if (macroActive[i]) { macroActive[i] = false; release = true; }
+        }
+        if (release) SyncMacroHeldKeys();
+        if (lblMacroHint != null) lblMacroHint.Text = macroConflicts.Count > 0 ? "触发键冲突的规则已暂停。双击规则修改触发键，或取消勾选重复的规则。"
+            : macrosGameOnly ? "切出游戏会自动松开按键。双击编辑规则，点击「全部停止」结束按住和连发。"
+            : "当前允许在其他程序中触发。点击「全部停止」结束按住和连发。";
         if (chkMacrosEnabled != null && chkMacrosEnabled.Checked != macrosEnabled)
         {
             suppressSettingsSave = true;
@@ -840,19 +880,21 @@ public partial class MainForm
         if (lblMacroStatus != null)
         {
             int actCnt = CountActiveMacros();
-            if (!macrosEnabled)
+            if (!macrosEnabled || hotkeysOff)
             {
-                lblMacroStatus.Text = "状态：总开关已关闭";
+                lblMacroStatus.Text = macrosEnabled ? "热键已暂停" : "自定义按键已关闭";
                 lblMacroStatus.ForeColor = ThemePalette.Warning;
             }
             else if (actCnt > 0)
             {
-                lblMacroStatus.Text = "运行中：" + actCnt + " 项生效中";
+                lblMacroStatus.Text = actCnt + " 条规则正在运行";
                 lblMacroStatus.ForeColor = ThemePalette.Success;
             }
             else
             {
-                lblMacroStatus.Text = "已启用 " + CountEnabledMacros() + " / " + keyMacros.Count + " 项";
+                int ready = CountEnabledMacros() - macroConflicts.Count;
+                lblMacroStatus.Text = ready == 0 ? (macroConflicts.Count > 0 ? "触发键冲突" : "尚未勾选规则")
+                    : ready + " 条规则 · " + (macroWaitingGame ? "等待游戏前台" : "等待触发");
                 lblMacroStatus.ForeColor = ThemePalette.TextSecondary;
             }
         }
@@ -871,9 +913,12 @@ public partial class MainForm
                 if (m.Mode == KeyMacroItem.ModeToggleRepeat)
                     modeText += " (" + m.IntervalMs + "ms)";
                 string stText;
-                if (!macrosEnabled || !m.Enabled) stText = "未启用";
+                if (!m.Enabled) stText = "未勾选";
+                else if (macroConflicts.Contains(i)) stText = "触发键冲突";
+                else if (!macrosEnabled) stText = "总开关已关";
+                else if (hotkeysOff) stText = "热键已暂停";
                 else if (i < macroActive.Length && macroActive[i]) stText = (m.Mode == KeyMacroItem.ModeToggleHold) ? "按住中" : "连发中";
-                else stText = "待命";
+                else stText = macroWaitingGame ? "等待游戏前台" : "等待触发";
 
                 var item = new ListViewItem(m.Name);
                 item.Checked = m.Enabled;
@@ -881,6 +926,21 @@ public partial class MainForm
                 item.SubItems.Add(modeText);
                 item.SubItems.Add(KeyMacroItem.FormatCombo(m.TargetVks));
                 item.SubItems.Add(stText);
+                item.UseItemStyleForSubItems = false;
+                item.SubItems[1].BackColor = ThemePalette.AccentSoft;
+                item.SubItems[1].ForeColor = ThemePalette.AccentSoftFg;
+                item.ToolTipText = item.SubItems[1].Text + " → " + item.SubItems[3].Text;
+                if (macroConflicts.Contains(i))
+                {
+                    item.SubItems[4].BackColor = ThemePalette.DangerSoft;
+                    item.SubItems[4].ForeColor = ThemePalette.Danger;
+                    item.ToolTipText += " · 已被" + TriggerConflict(m.TriggerVk, m.TriggerMod, keyMacros, i, hkVk, hkMod) + "占用";
+                }
+                else if (macroActive[i])
+                {
+                    item.SubItems[4].BackColor = ThemePalette.SuccessSoft;
+                    item.SubItems[4].ForeColor = ThemePalette.Success;
+                }
                 if (i < macroActive.Length && macroActive[i])
                     item.ForeColor = ThemePalette.Success;
                 else if (!m.Enabled || !macrosEnabled)
@@ -928,7 +988,7 @@ public partial class MainForm
         int idx = lvMacros.SelectedIndices[0];
         if (idx < 0 || idx >= keyMacros.Count) return;
 
-        KeyMacroItem updated = ShowMacroEditDialog(keyMacros[idx].Clone(), false);
+        KeyMacroItem updated = ShowMacroEditDialog(keyMacros[idx].Clone(), false, idx);
         if (updated == null) return;
         ReleaseAllActiveMacros("before-edit");
         keyMacros[idx] = updated;
@@ -1024,7 +1084,7 @@ public partial class MainForm
         return got;
     }
 
-    KeyMacroItem ShowMacroEditDialog(KeyMacroItem work, bool isNew)
+    KeyMacroItem ShowMacroEditDialog(KeyMacroItem work, bool isNew, int editing = -1)
     {
         KeyMacroItem result = null;
         int curTrigVk = work.TriggerVk;
@@ -1087,7 +1147,7 @@ public partial class MainForm
             f.Controls.Add(txtTrig);
 
             var btnCapTrig = new Button();
-            btnCapTrig.Text = "点击捕获触发键…";
+            btnCapTrig.Text = "录入触发键…";
             btnCapTrig.Font = fLbl;
             btnCapTrig.SetBounds(328, 52, 192, 28);
             btnCapTrig.Click += delegate
@@ -1239,7 +1299,7 @@ public partial class MainForm
             f.Controls.Add(numIv);
 
             var chkStopOpp = new CheckBox();
-            chkStopOpp.Text = "按住 W 时若手动按 S 键则自动停止（推荐）";
+            chkStopOpp.Text = "工具箱按住 W 时，手动按 S 即可停止";
             chkStopOpp.Font = fLbl;
             chkStopOpp.Checked = work.StopOnOpposite;
             chkStopOpp.AutoSize = true;
@@ -1255,6 +1315,16 @@ public partial class MainForm
             };
             cmbMode.SelectedIndexChanged += delegate { syncModeFields(); };
 
+            var conflict = new Label { UseMnemonic = false, AutoEllipsis = true };
+            conflict.SetBounds(18, 334, 500, 22);
+            f.Controls.Add(conflict);
+            Action showConflict = delegate
+            {
+                string other = curTrigVk > 0 ? TriggerConflict(curTrigVk, curTrigMod, keyMacros, editing, hkVk, hkMod) : "";
+                conflict.Text = other.Length == 0 ? "" : "触发键已被" + other + "占用，请更换触发键。";
+                conflict.ForeColor = ThemePalette.Danger;
+            };
+            txtTrig.TextChanged += delegate { showConflict(); };
             var btnOk = new Button();
             btnOk.Text = "保存";
             btnOk.Font = fBold;
@@ -1276,6 +1346,7 @@ public partial class MainForm
                     btnCapTrig.Focus();
                     return;
                 }
+                if (chkEn.Checked && conflict.Text.Length > 0) { btnCapTrig.Focus(); return; }
                 if (curTargets.Count == 0)
                 {
                     MessageBox.Show(f, "请至少选择一个目标组合按键。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1285,7 +1356,7 @@ public partial class MainForm
                 if (md < 0 || md > 2) md = KeyMacroItem.ModeToggleHold;
                 if (md == KeyMacroItem.ModeToggleHold && curTrigMod == 0 && curTargets.Contains(KeyMacroItem.NormalizeTargetVk(curTrigVk)))
                 {
-                    MessageBox.Show(f, "「切换按住」模式下触发键不能与裸目标键完全相同，否则按住后无法再次触发关闭。", "触发键冲突", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(f, "触发键也在按住的组合中，可能无法再次按下它来停止。请更换触发键。", "触发键冲突", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
@@ -1315,6 +1386,7 @@ public partial class MainForm
             syncComboUi();
             syncModeFields();
             ThemeDialog(f);
+            showConflict();
             f.ShowDialog(this);
         }
         return result;

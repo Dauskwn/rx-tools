@@ -11,12 +11,11 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("RX 工具箱")]
 [assembly: AssemblyDescription("GMod 挤服助手 + 屏幕准星 + 对局倒计时 + 自定义常用文本")]
 [assembly: AssemblyCompany("RXToolbox")]
-[assembly: AssemblyVersion("1.8.3.0")]
-[assembly: AssemblyFileVersion("1.8.3.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyFileVersion("1.9.0.0")]
 
 static class Program
 {
-    public const string TARGET_EXE_NAME = "Rx工具箱.exe";
     static bool g_dev;      // --dev 启动：多实例 + 标题带 DEV
     static bool g_afterUpdate;
     static string g_migratedFrom = "";
@@ -102,9 +101,9 @@ static class Program
             if (!ShouldMigrateLegacyExeName(oldName)) return false;
 
             string dir = Path.GetDirectoryName(exePath);
-            if (string.IsNullOrEmpty(dir) || !MainForm.CanWriteDir(dir)) return false;
+            if (string.IsNullOrEmpty(dir) || !AppPaths.CanWriteDir(dir)) return false;
 
-            string targetExe = Path.Combine(dir, TARGET_EXE_NAME);
+            string targetExe = Path.Combine(dir, AppInfo.TARGET_EXE_NAME);
             if (string.Equals(exePath, targetExe, StringComparison.OrdinalIgnoreCase)) return false;
 
             MainForm.CleanupUpdateArtifacts(exePath, "", false);
@@ -244,23 +243,7 @@ static class Program
         };
 
         string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-        string dataDir = exeDir;
-
-        // 程序目录不可写（例如装在 Program Files）时回退到 %LOCALAPPDATA%
-        try
-        {
-            string probe = Path.Combine(exeDir, ".wtest_" + Guid.NewGuid().ToString("N"));
-            File.WriteAllText(probe, "x");
-            File.Delete(probe);
-        }
-        catch
-        {
-            dataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "RXToolbox");
-            try { Directory.CreateDirectory(dataDir); } catch { }
-        }
-
+        string dataDir = AppPaths.ResolveDataDirectory(exeDir);
         Native.LogPath = Path.Combine(dataDir, "rx.log");
         // 升级重启后（afterUpdate=true）先保留 .old 到窗体 OnShown 成功后再清理，确保构造崩溃还能回滚
         if (!afterUpdate)
@@ -295,6 +278,7 @@ static class Program
                         MainForm.RollbackSelfUpdateFiles(exePath, oldExe, exePath + ".upd", "", "", "");
                         var psi = new System.Diagnostics.ProcessStartInfo();
                         psi.FileName = exePath;
+                        psi.Arguments = "--after-update " + System.Diagnostics.Process.GetCurrentProcess().Id + (IsDev ? " --dev" : "");
                         psi.WorkingDirectory = Path.GetDirectoryName(exePath);
                         psi.UseShellExecute = false;
                         using (var p = System.Diagnostics.Process.Start(psi)) { }
@@ -310,7 +294,7 @@ static class Program
             return;
         }
 
-        form.Text = "RX 工具箱 " + MainForm.APP_VERSION + MainForm.APP_EDITION_SUFFIX + (g_dev ? " · DEV" : "");
+        form.Text = "RX 工具箱 " + AppInfo.APP_VERSION + AppInfo.APP_EDITION_SUFFIX + (g_dev ? " · DEV" : "");
 
         Application.Run(form);
     }

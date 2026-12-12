@@ -9,20 +9,62 @@ using System.Windows.Forms;
 public partial class MainForm
 {
     Panel settingsHost;
+    readonly ThemedComboBox[] toastOptions = new ThemedComboBox[4];
+    ThemedComboBox startupPage;
+    readonly List<string> startupKeys = new List<string>();
+    string startupKey = "";
     Panel[] settingsCards = new Panel[0];
     int[] settingsCardHeights = new int[0];
 
     RxSegmentedControl segSettingsTheme;
     CheckBox chkSettingsNavCollapsed;
+    TextBox txtSettingsMySteam;
     CheckBox chkSettingsHotkeysOff;
     Button btnSettingsHotkeys;
     Label lblSettingsHotkeySummary;
     Label lblSettingsThemeHint;
     Label lblSettingsAutoUpdHint;
+    void OpenLocalLog()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(Native.LogPath) && File.Exists(Native.LogPath))
+            {
+                using (var proc = Process.Start(Native.LogPath)) { }
+            }
+            else
+            {
+                toast.ShowText("还没有日志文件");
+            }
+        }
+        catch (Exception ex) { toast.ShowText("打不开日志：" + ex.Message); }
+    }
+
+    void OpenDataFolder()
+    {
+        try
+        {
+            string dir = !string.IsNullOrEmpty(paths.Root)
+                ? paths.Root
+                : Path.GetDirectoryName(Application.ExecutablePath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                using (var proc = Process.Start(dir)) { }
+            }
+            else
+            {
+                toast.ShowText("找不到数据目录");
+            }
+        }
+        catch (Exception ex) { toast.ShowText("无法打开目录：" + ex.Message); }
+    }
+
     Button btnSettingsViewLog;
     Button btnSettingsClearLog;
     Button btnSettingsOpenDir;
     Label lblSettingsLogInfo;
+    System.Windows.Forms.Timer settingsSaveTimer;
+    bool settingsMySteamDirty = false;
     bool suppressSettingsUi = false;
 
     internal static int ModeToSettingsThemeIndex(int mode)
@@ -47,6 +89,36 @@ public partial class MainForm
         return string.Format("{0:F2} MB", bytes / (1024.0 * 1024.0));
     }
 
+    void ScheduleSettingsDeferredSave()
+    {
+        settingsMySteamDirty = true;
+        if (settingsSaveTimer == null)
+        {
+            settingsSaveTimer = new System.Windows.Forms.Timer(uiComponents);
+            settingsSaveTimer.Interval = 350;
+            settingsSaveTimer.Tick += delegate
+            {
+                settingsSaveTimer.Stop();
+                if (settingsMySteamDirty)
+                {
+                    settingsMySteamDirty = false;
+                    SaveSettings();
+                }
+            };
+        }
+        settingsSaveTimer.Stop();
+        settingsSaveTimer.Start();
+    }
+
+    void FlushSettingsDeferredSave()
+    {
+        if (settingsSaveTimer != null) settingsSaveTimer.Stop();
+        if (settingsMySteamDirty)
+        {
+            settingsMySteamDirty = false;
+            SaveSettings();
+        }
+    }
 
     Panel BuildSettingsPage()
     {
@@ -114,7 +186,25 @@ public partial class MainForm
         };
 
         // 1. 外观与窗口
-        Panel cardAppear = makeCard("外观与窗口", "主题配色、侧边栏与托盘设置", 148);
+        Panel cardAppear = makeCard("外观与窗口", "主题、启动页与托盘设置", 148);
+        var startupTitle = new Label { Text = "启动页：", Font = fSmall, BackColor = Color.Transparent };
+        startupTitle.SetBounds(376, 87, 76, 22);
+        startupPage = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = fSmall };
+        startupPage.SetBounds(454, 83, 180, 26);
+        startupKeys.Add(""); startupPage.Items.Add("默认页面");
+        foreach (string key in navPages.Keys)
+        {
+            NavItem item = navRail.FindItem(key);
+            if (item == null || key == "dev" || key == "about" || key == "settings") continue;
+            startupKeys.Add(key); startupPage.Items.Add(item.Text);
+        }
+        startupPage.SelectedIndex = 0;
+        startupPage.SelectedIndexChanged += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave || startupPage.SelectedIndex < 0) return;
+            startupKey = startupKeys[startupPage.SelectedIndex]; SaveSettings();
+        };
+        cardAppear.Controls.AddRange(new Control[] { startupTitle, startupPage });
 
         var lblTheme = new Label();
         lblTheme.Text = "界面主题：";
@@ -143,7 +233,7 @@ public partial class MainForm
         cardAppear.Controls.Add(segSettingsTheme);
 
         lblSettingsThemeHint = new Label();
-        lblSettingsThemeHint.Text = "也可以点右下角主题直接切换";
+        lblSettingsThemeHint.Text = "也可点击窗口右下角选择主题";
         lblSettingsThemeHint.Font = fSmall;
         lblSettingsThemeHint.ForeColor = cMuted;
         lblSettingsThemeHint.BackColor = Color.Transparent;
@@ -153,7 +243,7 @@ public partial class MainForm
         cardAppear.Controls.Add(lblSettingsThemeHint);
 
         chkSettingsNavCollapsed = new CheckBox();
-        chkSettingsNavCollapsed.Text = "收起左侧导航栏（只显示图标）";
+        chkSettingsNavCollapsed.Text = "始终收起导航栏（窄窗口会自动收起）";
         chkSettingsNavCollapsed.Font = fBody;
         chkSettingsNavCollapsed.ForeColor = cBody;
         chkSettingsNavCollapsed.BackColor = Color.Transparent;
@@ -163,7 +253,7 @@ public partial class MainForm
         {
             if (suppressSettingsUi || suppressSettingsSave) return;
             bool nextCol = chkSettingsNavCollapsed.Checked;
-            if (navRail != null && navRail.Collapsed != nextCol)
+            if (navRail != null && navRail.UserCollapsed != nextCol)
             {
                 navRail.SetCollapsed(nextCol);
             }
@@ -177,7 +267,7 @@ public partial class MainForm
         cardAppear.Controls.Add(chkSettingsNavCollapsed);
 
         chkCloseToTray = new CheckBox();
-        chkCloseToTray.Text = "点关闭 (×) 时缩进系统托盘（不退出程序，右键托盘图标可彻底退出）";
+        chkCloseToTray.Text = "关闭窗口时最小化到托盘（右键托盘图标可退出）";
         chkCloseToTray.Font = fSmall;
         chkCloseToTray.ForeColor = cBody;
         chkCloseToTray.BackColor = Color.Transparent;
@@ -192,12 +282,46 @@ public partial class MainForm
         };
         cardAppear.Controls.Add(chkCloseToTray);
 
+        // 2. 玩家身份与自动倒计时
+        Panel cardPlayerId = makeCard("游戏昵称", "自动倒计时将用此昵称在收藏列表中查找你所在的服务器", 88);
+
+        var lblSteam = new Label();
+        lblSteam.Text = "我的游戏昵称：";
+        lblSteam.Font = fBody;
+        lblSteam.ForeColor = cBody;
+        lblSteam.BackColor = Color.Transparent;
+        lblSteam.SetBounds(16, 48, 122, 22);
+        lblSteam.UseMnemonic = false;
+        cardPlayerId.Controls.Add(lblSteam);
+
+        txtSettingsMySteam = new TextBox();
+        txtSettingsMySteam.Font = fBody;
+        txtSettingsMySteam.SetBounds(140, 44, 240, 25);
+        txtSettingsMySteam.Text = mySteamName ?? "";
+        txtSettingsMySteam.HandleCreated += delegate
+        {
+            try { Native.SetCueBanner(txtSettingsMySteam.Handle, "输入你在 GMod 中使用的昵称"); } catch { }
+        };
+        txtSettingsMySteam.TextChanged += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave) return;
+            SetGameNickname(txtSettingsMySteam.Text);
+            ScheduleSettingsDeferredSave();
+        };
+        txtSettingsMySteam.Leave += delegate
+        {
+            if (suppressSettingsUi || suppressSettingsSave) return;
+            FlushSettingsDeferredSave();
+            if (timerAutoSync && IsTimerAutoFollowMode() && !string.IsNullOrWhiteSpace(mySteamName))
+                RefreshTimerAutoFollowServerAsync(true);
+        };
+        cardPlayerId.Controls.Add(txtSettingsMySteam);
 
         // 3. 全局热键
-        Panel cardHotkeys = makeCard("全局热键", "一键暂停快捷键或自定义按键", 112);
+        Panel cardHotkeys = makeCard("热键与自定义按键", "暂停后，游戏可接收原来的快捷键", 112);
 
         chkSettingsHotkeysOff = new CheckBox();
-        chkSettingsHotkeysOff.Text = "暂停全部快捷键（暂时把 F5/F6 等按键交还给游戏）";
+        chkSettingsHotkeysOff.Text = "暂停工具箱热键和自定义按键（按 " + ToggleKeyName() + " 恢复）";
         chkSettingsHotkeysOff.Font = fBody;
         chkSettingsHotkeysOff.ForeColor = cBody;
         chkSettingsHotkeysOff.BackColor = Color.Transparent;
@@ -226,6 +350,34 @@ public partial class MainForm
         lblSettingsHotkeySummary.UseMnemonic = false;
         lblSettingsHotkeySummary.AutoEllipsis = true;
         cardHotkeys.Controls.Add(lblSettingsHotkeySummary);
+
+        var tipsCard = makeCard("屏幕提示", "调整复制、校准和进服提示。常驻提示不受时长限制。", 108);
+        string[] captions = { "位置", "字号", "显示时长", "背景不透明度" };
+        string[][] options = { new[] { "顶部居中", "底部居中", "右上角" }, new[] { "小", "标准", "大" },
+            new[] { "1 秒", "1.8 秒", "3 秒" }, new[] { "63%", "78%", "93%" } };
+        for (int i = 0; i < toastOptions.Length; i++)
+        {
+            var caption = new Label { Text = captions[i], Font = fSmall, BackColor = Color.Transparent, ForeColor = cBody };
+            caption.SetBounds(16 + i * 128, 40, 124, 20);
+            var picker = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = fSmall };
+            picker.Items.AddRange(options[i]);
+            picker.SetBounds(16 + i * 128, 63, 116, 26);
+            toastOptions[i] = picker;
+            picker.SelectedIndexChanged += delegate
+            {
+                if (suppressSettingsUi || suppressSettingsSave) return;
+                toast.PositionIndex = toastOptions[0].SelectedIndex;
+                toast.SizeIndex = toastOptions[1].SelectedIndex;
+                toast.DurationIndex = toastOptions[2].SelectedIndex;
+                toast.OpacityIndex = toastOptions[3].SelectedIndex;
+                SaveSettings(); toast.ShowText("屏幕提示已更新");
+            };
+            tipsCard.Controls.AddRange(new Control[] { caption, picker });
+        }
+        var previewToast = new Button { Text = "预览提示", Font = fSmall };
+        previewToast.SetBounds(532, 60, 106, 30);
+        previewToast.Click += delegate { toast.ShowText("已复制：这是一条示例提示"); };
+        tipsCard.Controls.Add(previewToast);
 
         // 4. 更新与备份（玩家版合并为「更新与日志」）
         Panel cardUpdHost = makeCard("更新与日志", "自动检查更新、运行日志与配置目录", 122);
@@ -264,21 +416,7 @@ public partial class MainForm
         btnSettingsViewLog.FlatStyle = FlatStyle.Flat;
         btnSettingsViewLog.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
         btnSettingsViewLog.SetBounds(16, logBtnY, 92, 30);
-        btnSettingsViewLog.Click += delegate
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(Native.LogPath) && File.Exists(Native.LogPath))
-                {
-                    using (var proc = Process.Start(Native.LogPath)) { }
-                }
-                else
-                {
-                    toast.ShowText("还没有日志文件");
-                }
-            }
-            catch (Exception ex) { toast.ShowText("打不开日志：" + ex.Message); }
-        };
+        btnSettingsViewLog.Click += delegate { OpenLocalLog(); };
         cardLogHost.Controls.Add(btnSettingsViewLog);
 
         btnSettingsClearLog = new Button();
@@ -312,24 +450,7 @@ public partial class MainForm
         btnSettingsOpenDir.FlatStyle = FlatStyle.Flat;
         btnSettingsOpenDir.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
         btnSettingsOpenDir.SetBounds(216, logBtnY, 114, 30);
-        btnSettingsOpenDir.Click += delegate
-        {
-            try
-            {
-                string dir = !string.IsNullOrEmpty(dataRootDir)
-                    ? dataRootDir
-                    : Path.GetDirectoryName(Application.ExecutablePath);
-                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                {
-                    using (var proc = Process.Start(dir)) { }
-                }
-                else
-                {
-                    toast.ShowText("找不到数据目录");
-                }
-            }
-            catch (Exception ex) { toast.ShowText("无法打开目录：" + ex.Message); }
-        };
+        btnSettingsOpenDir.Click += delegate { OpenDataFolder(); };
         tip.SetToolTip(btnSettingsOpenDir, openDirTip);
         cardLogHost.Controls.Add(btnSettingsOpenDir);
 
@@ -373,7 +494,7 @@ public partial class MainForm
 
         int x = 20;
         int cardW = Math.Max(560, Math.Min(820, availW - 40));
-        int y = 16;
+        int y = 16 + settingsHost.AutoScrollPosition.Y;
         for (int i = 0; i < settingsCards.Length; i++)
         {
             Panel c = settingsCards[i];
@@ -388,6 +509,8 @@ public partial class MainForm
             lblSettingsThemeHint.Width = Math.Max(140, cardW - 392);
         if (chkCloseToTray != null)
             chkCloseToTray.Width = Math.Max(400, cardW - 32);
+        if (txtSettingsMySteam != null)
+            txtSettingsMySteam.Width = Math.Max(200, cardW - 156);
         if (btnSettingsHotkeys != null)
             btnSettingsHotkeys.Left = Math.Max(420, cardW - 130);
         if (chkSettingsHotkeysOff != null && btnSettingsHotkeys != null)
@@ -411,6 +534,11 @@ public partial class MainForm
         suppressSettingsUi = true;
         try
         {
+            startupPage.SelectedIndex = Math.Max(0, startupKeys.IndexOf(startupKey));
+            toastOptions[0].SelectedIndex = toast.PositionIndex;
+            toastOptions[1].SelectedIndex = toast.SizeIndex;
+            toastOptions[2].SelectedIndex = toast.DurationIndex;
+            toastOptions[3].SelectedIndex = toast.OpacityIndex;
             if (segSettingsTheme != null)
                 segSettingsTheme.SetSelectedSilent(ModeToSettingsThemeIndex(themeMode));
             if (chkSettingsNavCollapsed != null)
@@ -418,6 +546,8 @@ public partial class MainForm
             if (chkCloseToTray != null)
                 chkCloseToTray.Checked = closeToTrayOn;
 
+            if (txtSettingsMySteam != null && txtSettingsMySteam.Text != (mySteamName ?? ""))
+                txtSettingsMySteam.Text = mySteamName ?? "";
 
             if (chkSettingsHotkeysOff != null)
                 chkSettingsHotkeysOff.Checked = hotkeysOff;

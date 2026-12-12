@@ -22,34 +22,39 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.0|2026-12-13|" +
+            "自动倒计时跟服更准，可用 Page Up 加 1 秒、Page Down 减 1 秒~" +
+            "误删卡片后 10 秒内可按 Ctrl+Z 撤销，重启后记住上次的视图~" +
+            "设置里可选启动页，调整提示的位置、字号和显示时长。设置和关于页打开更快",
+        "1.8.4|2026-12-11|" +
+            "倒计时新增置顶固定预设「自动倒计时」：在设置页填好你的游戏昵称后，开启即可自动跟随所在服务器并实时同步回合倒计时，支持 5K（18 分钟）与常规模式（17 分钟）自动切换、±秒校准微调（默认 -10 秒对齐游戏显示）以及「显示事件预告」提醒~" +
+            "倒计时面板将字号、颜色、屏幕位置、偏移与胶囊背板收纳进「⚙ 悬浮窗设置…」弹窗，让下方时间轴与事件列表更宽敞~" +
+            "自动进服新增「0.5 秒」极速检测档位；优化加载画面识屏容错与 35 秒冷却末期双次确认，避免进服读条期间被误踢回主菜单",
         "1.8.3|2026-12-10|" +
-            "挤服助手重磅升级为「自动进服（默认）」与「古法挤服」双模式（防服务器 30 秒挤服冷却）：自动进服在满员期间只在后台查询人数、零发包不踩冷却，空位达标后走 Steam 后台直连（不占键鼠与剪贴板）；支持设置账号有无 VIP（默认有 VIP ≥1 空位即进，无 VIP 自动避开 8 个预留位）、检测频率（1/2/3 秒）与触发进服后策略（停止 / 失败后重试）并持久保存~" +
-            "选择「失败后重试」即内置强绑定后台识屏防误踢（GMod 可挂后台切别的窗口遮挡，保持不最小化即可在冷却期后台抓帧识别「正在加载插件」自动停止或确认满人后 35 秒重试）；原连按回车 / 单一 IP / 多服轮询整合进「古法挤服」~" +
-            "服务器列表新增「回合」列并支持排序：实时展示剩余回合与回合剩余时间（核弹倒计时高亮显示），采用 15 秒共享缓存中转并支持异常直连兜底；同步拓宽地址列避免端口号截断~" +
-            "安全链路加固：严格收紧更新跳转与 R2 图床上传安全校验、本地/远程图片路径防穿越与 SSRF 拦截，以及自更新重启前 SHA256 二次复核（玩家版自检增至 59 项）",
+            "新增「自动进服（默认）」模式，防服务器 30 秒挤服冷却：满员期间只在后台查人数不发连接指令，有空位再通过 Steam 自动进服；支持设置有没有 VIP（默认有 VIP 有空位即进，无 VIP 自动避开 8 个预留位）、1~3 秒检测频率，以及触发后直接停止或失败后重试（选“失败后重试”时只要游戏别最小化，切到后台也能自动判断是否进服）~" +
+            "原本的连按回车、单一 IP、多服轮询收进「古法挤服」里，方便需要时切换~" +
+            "服务器列表新增「回合」一列，一眼看清各服剩余局数和本局倒计时，支持点表头排序；地址列也拉宽了，端口号能完整显示~" +
+            "提升了在线更新与图床传图的安全性，减少异常链接或坏图带来的风险",
         "1.8.2|2026-12-08|" +
-            "新增「自定义按键（按键宏）」独立页面：支持自由组合触发键与最多 6 个目标按键，提供切换按住 / 切换连发 / 瞬时组合三种模式，内置 = 键自动奔跑（W + Shift）等预设，并支持切出游戏、按 S、关闭热键及退出时自动松键防卡键~" +
-            "「自定义文案」更名为「自定义复制」并新增图片与 GIF 快捷发送：支持静态图本地 Ctrl+V 直发、GIF 动图自动分流免费图床直链（2 MB 以内走 PICUI，2~10 MB 走 RX 图床并支持凭本地凭证销毁云端原图退配额）、弹窗直接 Ctrl+V / 拖入与「?」原理解释，首次更新内置两张样例图片（删后不复活）~" +
-            "同步更新倒计时「标准对局(带标注)」预设与老用户无损迁移，优化挤服页提示及高缩放排版防止裁切，并修复卡片右键误触发复制与文本框右键菜单冗余项（自检增至 53 项）",
+            "新增「自定义按键」功能：可自由组合触发键与目标按键，内置按 = 自动奔跑等预设，按 S、切出游戏或退出时自动松键防卡键~" +
+            "「自定义文案」升级为「自定义复制」，新增图片和动图（GIF）快捷发送：支持选文件、窗内 Ctrl+V 粘贴或拖入建卡，静态图存本地随时复制进游戏粘贴，动图自动上传生成直链且支持删图退回额度，并附带两张样例图片~" +
+            "更新倒计时默认标注预设，优化挤服页高缩放下的排版，并修复卡片右键误触发复制及文本框冗余右键菜单问题",
         "1.8.1|2026-11-23|" +
-            "界面升级为「左侧可折叠导航栏 + 顶部信息栏 + 底部交互状态胶囊栏」与独立「设置」页：支持点击底栏胶囊直切准星/跳页/热键/三档主题，并支持「关闭时缩进系统托盘」与导航栏折叠持久化~" +
-            "屏幕准星新增可视化方案卡片条（内置 4 套、最多保存 6 套自定义方案）与中心位置 ±20px 微调；挤服页新增「同步线上」按钮及启动自动增量合并线上服务器列表（重复 IP 自动保留玩家备注）~" +
-            "底层与体验优化：OCR 改用零 PNG 内存直传不阻塞、强制 HTTPS 更新校验与防降级、自定义文案与「关于与更新 → 更多设置…」快捷跳转同步升级",
+            "界面升级为可收起的左侧导航栏和独立「设置」页：支持点底部状态栏快捷切换准星/主题/热键，新增关闭窗口时最小化到托盘~" +
+            "屏幕准星新增多套方案卡片（支持保存/新建/改名）和位置微调；挤服列表新增「同步线上」按钮，自动合并最新服务器（重复 IP 会保留你自己的备注）~" +
+            "优化了进服识别流畅度，提升了自动更新与自定义卡片的使用体验",
         "1.8.0|2026-11-17|" +
-            "调整主界面结构：将「挤服助手」「屏幕准星」「倒计时」独立为主标签页直接切换，右上角常驻「关闭热键」「查看日志」「热键设置」工具栏~" +
-            "自定义页支持按标题与正文关键词实时筛选卡片（按 Esc 清空），并保留快捷编辑与剪贴板一键复制~" +
-            "完善独立更新通道：支持软件内检查更新、SHA256 校验与纯 C# 原地替换及失败自动回滚保护",
+            "调整主界面结构，「挤服助手」「屏幕准星」「倒计时」「自定义」「关于」平铺直达，右上角常驻关闭热键、查看日志和热键设置按钮~" +
+            "自定义页支持按标题与内容关键词实时筛选卡片；完善软件内检查更新与失败回滚保护",
         "1.7.5|2026-11-17|" +
-            "新增「倒计时（时间链）」功能：纯数字点击穿透悬浮窗、多方案复制/新建与自定义变色 / 低中高频闪烁 / 描边文字标注事件链~" +
-            "扩展全局热键至 8 项：新增 F9 倒计时开始/重置、Ctrl+F9 暂停/继续、F10 悬浮窗显隐，「退出工具」默认顺延为 Ctrl+F11~" +
-            "新增「护眼浅色（默认）/ 跟随系统 / 夜间深色」三档主题（全弹窗适配），自绘滚动条修复切换分辨率黑块问题并精简底部状态栏",
+            "新增「倒计时」桌面悬浮窗功能：支持多套预设方案，可自定义变色、闪烁频率与文字提醒，新增 F9 / Ctrl+F9 / F10 热键控制~" +
+            "新增三档界面主题（护眼浅色 / 跟随系统 / 夜间深色），修复切换分辨率时的列表黑块并精简底栏",
         "1.7.3|2026-11-15|" +
-            "优化挤服识别：整屏 OCR 不再缩放图像；未识别到内容时单独检测加载画面左侧的“正在加载插件”~" +
-            "日志会在场景变化时记录 OCR 原文，便于排查",
+            "提高了挤服识别游戏加载画面的准确度，并在日志中记录识别过程方便排查",
         "1.7.1|2026-11-15|" +
-            "新增“关闭热键”功能：可通过按钮或 Ctrl+F10 一键将功能热键暂时交还系统，下次启动自动恢复",
+            "新增「关闭热键 (Ctrl+F10)」功能，临时将热键让给其他软件，下次打开自动恢复",
         "1.5.0|2026-11-15|" +
-            "挤服助手支持手动档 / 单一 IP / 收藏轮询三模式与 A2S 实时人数探测；OCR 移至后台线程不阻塞界面；支持外置准星导入与粘贴自定义图片",
+            "挤服助手支持三种模式与实时人数查询；后台识别进服不卡界面；支持导入自定义准星图片",
     };
 
     static string StripWarnChangelogLine(string raw, out bool isWarn)
@@ -64,19 +69,51 @@ public partial class MainForm
         return raw ?? "";
     }
 
-    int AddLogBlock(Panel host, int y, string ver, string date, string[] lines, bool highlight, int w)
+    // 一块滚动面板绘制全部日志，避免首次打开时逐行创建窗口。
+    sealed class LogView : Panel
+    {
+        internal readonly List<LogLine> Lines = new List<LogLine>();
+        internal string Version, Notes;
+        internal int LayoutWidth;
+        internal LogView() { DoubleBuffered = true; ResizeRedraw = true; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            int offset = AutoScrollPosition.Y;
+            foreach (LogLine line in Lines)
+            {
+                Rectangle r = line.Bounds;
+                r.Offset(0, offset);
+                if (r.Bottom < e.ClipRectangle.Top) continue;
+                if (r.Top > e.ClipRectangle.Bottom) break;
+                if (line.Warning)
+                {
+                    using (var b = new SolidBrush(ThemePalette.WarningSoft)) e.Graphics.FillRectangle(b, r);
+                    using (var b = new SolidBrush(ThemePalette.Warning)) e.Graphics.FillRectangle(b, r.X, r.Y, 4, r.Height);
+                    r.Inflate(-10, -5);
+                }
+                var color = line.Warning ? (IsDark ? ThemePalette.Warning : Color.FromArgb(166, 56, 12))
+                    : line.Highlight ? ThemePalette.Success : line.Heading ? ThemePalette.AccentSoftFg : ThemePalette.TextSecondary;
+                TextRenderer.DrawText(e.Graphics, line.Text, line.Font, r, color, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            }
+        }
+    }
+
+    sealed class LogLine
+    {
+        internal Rectangle Bounds;
+        internal string Text;
+        internal Font Font;
+        internal bool Heading, Highlight, Warning;
+    }
+
+    int AddLogBlock(LogView host, int y, string ver, string date, string[] lines, bool highlight, int w)
     {
         Font fVer = TrackFont("Microsoft YaHei UI", 10f, FontStyle.Bold);
         Font fLine = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Regular);
         Font fWarn = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Bold);
 
-        var head = new Label();
-        head.Text = ver + (string.IsNullOrEmpty(date) ? "" : "    " + date);
-        head.Font = fVer;
-        head.ForeColor = highlight ? Color.FromArgb(20, 130, 70) : Color.FromArgb(40, 74, 120);
-        head.SetBounds(10, y, w - 20, 22);
-        head.UseMnemonic = false;
-        host.Controls.Add(head);
+        host.Lines.Add(new LogLine { Text = ver + "    " + date, Font = fVer, Bounds = new Rectangle(10, y, w - 20, 22), Heading = true, Highlight = highlight });
         y += 24;
 
         for (int i = 0; i < lines.Length; i++)
@@ -92,42 +129,17 @@ public partial class MainForm
                     TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
                 int cardH = Math.Max(30, sz.Height + 12);
 
-                var card = new Panel();
-                card.Tag = "rx-warn";
-                card.BackColor = Color.FromArgb(255, 246, 229);
-                card.SetBounds(12, y, cardW, cardH);
-
-                var bar = new Panel();
-                bar.Tag = "rx-warn-bar";
-                bar.BackColor = Color.FromArgb(217, 119, 6);
-                bar.Dock = DockStyle.Left;
-                bar.Width = 4;
-                card.Controls.Add(bar);
-
-                var lnWarn = new Label();
-                lnWarn.Text = lineText;
-                lnWarn.Font = fWarn;
-                lnWarn.ForeColor = Color.FromArgb(166, 56, 12);
-                lnWarn.BackColor = Color.Transparent;
-                lnWarn.SetBounds(10, 6, textW + 4, cardH - 10);
-                lnWarn.UseMnemonic = false;
-                card.Controls.Add(lnWarn);
-
-                host.Controls.Add(card);
+                host.Lines.Add(new LogLine { Text = lineText, Font = fWarn, Warning = true, Bounds = new Rectangle(12, y, cardW, cardH) });
                 y += cardH + 6;
                 continue;
             }
 
-            var ln = new Label();
-            ln.Text = "· " + lineText;
-            ln.Font = fLine;
-            ln.ForeColor = highlight ? Color.FromArgb(30, 110, 60) : Color.FromArgb(92, 102, 116);
-            Size nsz = TextRenderer.MeasureText(ln.Text, fLine, new Size(w - 44, 4000),
+            string text = "· " + lineText;
+            Size nsz = TextRenderer.MeasureText(text, fLine, new Size(w - 34, 4000),
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            ln.SetBounds(14, y, w - 34, Math.Max(20, nsz.Height + 4));
-            ln.UseMnemonic = false;
-            host.Controls.Add(ln);
-            y += ln.Height + 2;
+            int height = Math.Max(20, nsz.Height + 4);
+            host.Lines.Add(new LogLine { Text = text, Font = fLine, Bounds = new Rectangle(14, y, w - 34, height), Highlight = highlight });
+            y += height + 2;
         }
         y += 8;
         return y;
@@ -135,16 +147,21 @@ public partial class MainForm
 
     void RenderChangelog()
     {
-        if (changelogHost == null) return;
+        if (changelogHost == null || changelogHost.IsDisposed) return;
+        int w = Math.Max(320, changelogHost.Width - SystemInformation.VerticalScrollBarWidth - 4);
+        if (changelogHost.LayoutWidth == w && changelogHost.Version == updLatestVersion && changelogHost.Notes == updLatestNotes)
+        {
+            changelogHost.Invalidate();
+            return;
+        }
+        changelogHost.SuspendLayout();
         try
         {
-            changelogHost.SuspendLayout();
-            ClearAndDisposeControls(changelogHost);
-            int w = Math.Max(320, changelogHost.ClientSize.Width - (changelogHost.VerticalScroll.Visible ? 20 : 4));
+            changelogHost.Lines.Clear();
             int y = 8;
 
             // 远端有更新时，把它的说明放在最上面
-            if (!string.IsNullOrEmpty(updLatestVersion) && CompareVersion(updLatestVersion, APP_VERSION_NUM) > 0)
+            if (!string.IsNullOrEmpty(updLatestVersion) && CompareVersion(updLatestVersion, AppInfo.APP_VERSION_NUM) > 0)
             {
                 string[] nl = string.IsNullOrEmpty(updLatestNotes)
                     ? new string[] { "（对方没写更新说明）" }
@@ -158,15 +175,20 @@ public partial class MainForm
                 if (parts.Length < 3) continue;
                 string ver = parts[0], date = parts[1];
                 string[] lines = parts[2].Split('~');
-                bool cur = (CompareVersion(ver, APP_VERSION_NUM) == 0);
+                bool cur = (CompareVersion(ver, AppInfo.APP_VERSION_NUM) == 0);
                 y = AddLogBlock(changelogHost, y, "v" + ver, date + (cur ? "    当前版本" : ""), lines, false, w);
             }
 
-            changelogHost.AutoScrollMinSize = new Size(w + 16, y + 8);
-            ThemeControlTree(changelogHost);
-            changelogHost.ResumeLayout();
+            bool newVersion = changelogHost.Version != updLatestVersion;
+            changelogHost.Version = updLatestVersion;
+            changelogHost.Notes = updLatestNotes;
+            changelogHost.LayoutWidth = w;
+            changelogHost.AutoScrollMinSize = new Size(0, y + 8);
+            if (newVersion) changelogHost.AutoScrollPosition = Point.Empty;
+            changelogHost.Invalidate();
         }
-        catch { }
+        catch (Exception ex) { Native.LogWarn("RenderChangelog", ex); }
+        finally { changelogHost.ResumeLayout(); }
     }
 
     // ---------------- 关于 / 更新 ----------------
@@ -234,7 +256,7 @@ public partial class MainForm
         int x = 20, w = 700, y = 16;
 
         var t1 = new Label();
-        t1.Text = "RX 工具箱" + APP_EDITION_SUFFIX;
+        t1.Text = "RX 工具箱" + AppInfo.APP_EDITION_SUFFIX;
         t1.Font = TrackFont("Microsoft YaHei UI", 17f, FontStyle.Bold);
         t1.ForeColor = Color.FromArgb(26, 58, 104);
         t1.SetBounds(x, y, w, 38);
@@ -243,7 +265,7 @@ public partial class MainForm
         y += 42;
 
         var t2 = new Label();
-        t2.Text = APP_VERSION + " · 构建 " + APP_BUILD_DATE + " · 单文件绿色版，免安装";
+        t2.Text = AppInfo.APP_VERSION + " · 构建 " + AppInfo.APP_BUILD_DATE + " · 单文件绿色版，免安装";
         t2.Font = fBody;
         t2.ForeColor = Color.FromArgb(112, 124, 142);
         t2.SetBounds(x, y, w, 24);
@@ -265,7 +287,7 @@ public partial class MainForm
         btnUpdCheck.Click += delegate { CheckUpdate(true); };
         host.Controls.Add(btnUpdCheck);
 
-        btnUpdOpen = new Button();
+        btnUpdOpen = new ToolActionButton();
         btnUpdOpen.Text = "立即更新";
         btnUpdOpen.FlatStyle = FlatStyle.Flat;
         btnUpdOpen.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
@@ -304,7 +326,7 @@ public partial class MainForm
         AddAboutText(host, "更新日志", x + 2, y, 120, fSmall, Color.FromArgb(110, 122, 140), 22);
         y += 24;
 
-        changelogHost = new Panel();
+        changelogHost = new LogView();
         changelogHost.BackColor = Color.FromArgb(248, 250, 253);
         changelogHost.BorderStyle = BorderStyle.FixedSingle;
         changelogHost.AutoScroll = true;
@@ -397,7 +419,7 @@ public partial class MainForm
 
     void ShowUpdateHelp()
     {
-        string linkUrl = !string.IsNullOrEmpty(updLatestUrl) ? updLatestUrl : "";
+        string linkUrl = "https://github.com/Dauskwn/rx-tools/releases";
         string linkInfo = updateUrl;
         var f = new Form();
         try
@@ -430,13 +452,11 @@ public partial class MainForm
             box.ReadOnly = true;
             box.ScrollBars = ScrollBars.Vertical;
             box.SetBounds(14, 162, 532, 76);
-            box.Text = linkUrl.Length > 0
-                ? (linkUrl + "\r\n\r\n更新信息：" + linkInfo)
-                : ("尚未获取到新版本信息，请先点击一次“检查更新”。\r\n更新信息地址：" + linkInfo);
+            box.Text = linkUrl + "\r\n\r\n更新信息：" + linkInfo;
             f.Controls.Add(box);
 
             var lab2 = new Label();
-            lab2.Text = "当前版本：" + APP_VERSION + "（" + APP_VERSION_NUM + "）　　开源发布页：github.com/Dauskwn/rx-tools/releases";
+            lab2.Text = "当前版本：" + AppInfo.APP_VERSION + "（" + AppInfo.APP_VERSION_NUM + "）　　开源发布页：github.com/Dauskwn/rx-tools/releases";
             lab2.SetBounds(14, 246, 520, 20);
             lab2.ForeColor = Color.FromArgb(110, 122, 140);
             f.Controls.Add(lab2);
@@ -446,8 +466,7 @@ public partial class MainForm
             bOpen.SetBounds(14, 282, 110, 32);
             bOpen.Click += delegate
             {
-                string u = linkUrl.Length > 0 ? linkUrl : linkInfo;
-                TryOpenHttpUrl(u);
+                TryOpenHttpUrl(linkUrl);
             };
             f.Controls.Add(bOpen);
 
@@ -456,7 +475,7 @@ public partial class MainForm
             bCopy.SetBounds(132, 282, 110, 32);
             bCopy.Click += delegate
             {
-                try { Clipboard.SetText(linkUrl.Length > 0 ? linkUrl : linkInfo); }
+                try { Clipboard.SetText(linkUrl); }
                 catch { }
             };
             f.Controls.Add(bCopy);
@@ -491,7 +510,7 @@ public partial class MainForm
         var req = (HttpWebRequest)WebRequest.Create(url);
         req.Timeout = timeoutMs;
         req.ReadWriteTimeout = Math.Max(timeoutMs, 15000);
-        req.UserAgent = string.IsNullOrEmpty(ua) ? ("RXToolbox/" + APP_VERSION_NUM) : ua;
+        req.UserAgent = string.IsNullOrEmpty(ua) ? ("RXToolbox/" + AppInfo.APP_VERSION_NUM) : ua;
         if (!useProxy) req.Proxy = null;
         return req;
     }
@@ -559,7 +578,7 @@ public partial class MainForm
 
     internal static string HttpGetStatusText(string url, int timeoutMs)
     {
-        string ua = "RXToolbox/" + APP_VERSION_NUM;
+        string ua = "RXToolbox/" + AppInfo.APP_VERSION_NUM;
         byte[] raw;
         try
         {
@@ -598,27 +617,7 @@ public partial class MainForm
 
     internal static string HttpGetText(string url, int timeoutMs)
     {
-        return HttpGetTextWithFallback(url, timeoutMs, "RXToolbox/" + APP_VERSION_NUM);
-    }
-
-    internal static string JsonField(string json, string key)
-    {
-        if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(key)) return "";
-        try
-        {
-            var dict = MiniJson.Parse(json) as Dictionary<string, object>;
-            if (dict == null) return "";
-            object val;
-            if (!dict.TryGetValue(key, out val) || val == null) return "";
-            var s = val as string;
-            if (s != null) return s;
-            if (val is bool) return ((bool)val) ? "true" : "false";
-            return Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture) ?? "";
-        }
-        catch
-        {
-            return "";
-        }
+        return HttpGetTextWithFallback(url, timeoutMs, "RXToolbox/" + AppInfo.APP_VERSION_NUM);
     }
 
     internal static int CompareVersion(string a, string b)
@@ -637,7 +636,7 @@ public partial class MainForm
 
     // ================= 自动更新（同目录下载 → 校验 → 原地改名替换 → 重启握手） =================
     // 不经过 %TEMP% 与 PowerShell 脚本，直接同目录 .upd 下载校验并原地改名替换
-    // 同目录的 settings.ini / servers.txt / custom.txt 原样保留
+    // 同目录的 settings.ini / servers.txt / custom.txt / data-custom.txt 原样保留
     static bool IsHttpUrl(string u)
     {
         if (string.IsNullOrEmpty(u)) return false;
@@ -665,8 +664,13 @@ public partial class MainForm
         if (string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
         {
             string h = (uri.Host ?? "").ToLowerInvariant();
+            if (!uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return false;
+            if (h == "github.com")
+            {
+                string path = uri.AbsolutePath.TrimEnd('/') + "/";
+                return path.StartsWith("/Dauskwn/rx-tools/releases/", StringComparison.OrdinalIgnoreCase);
+            }
             return h == "rx-tools.pages.dev"
-                || h == "github.com"
                 || h == "objects.githubusercontent.com"
                 || h == "release-assets.githubusercontent.com";
         }
@@ -865,18 +869,6 @@ public partial class MainForm
         using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var sha = new System.Security.Cryptography.SHA256Managed())
             return FormatSha256Hex(sha.ComputeHash(fs));
-    }
-
-    public static bool CanWriteDir(string dir)
-    {
-        try
-        {
-            string probe = Path.Combine(dir, ".wtest_" + Guid.NewGuid().ToString("N"));
-            File.WriteAllText(probe, "x");
-            File.Delete(probe);
-            return true;
-        }
-        catch { return false; }
     }
 
     static bool TryDeleteFile(string path, int retries)
@@ -1114,7 +1106,7 @@ public partial class MainForm
 
     void StartSelfUpdate()
     {
-        string u = !string.IsNullOrEmpty(updLatestUrl) ? updLatestUrl : updLatestFallback;
+        string u = updLatestUrl;
         if (!IsAllowedUpdateUrl(u))
         {
             if (IsHttpUrl(u))
@@ -1126,10 +1118,11 @@ public partial class MainForm
         string exePath = Application.ExecutablePath;
         string dir = Path.GetDirectoryName(exePath);
 
-        // 目录不可写（装在 Program Files 之类）→ 只能退回浏览器下载
-        if (string.IsNullOrEmpty(dir) || !CanWriteDir(dir))
+        // 手动下载必须由用户主动选择，不能绕过校验打开原始 exe 链接。
+        if (string.IsNullOrEmpty(dir) || !AppPaths.CanWriteDir(dir))
         {
-            if (!TryOpenHttpUrl(u)) ShowUpdateHelp();
+            SetUpdState("程序目录不可写，请移到可写目录或从帮助页手动下载", Color.FromArgb(184, 88, 44));
+            ShowUpdateHelp();
             return;
         }
 
@@ -1175,9 +1168,8 @@ public partial class MainForm
                 if (err != null)
                 {
                     TryDeleteFile(updExe, 1);
-                    SetUpdState("自动更新失败：" + err + "，改为打开浏览器下载", Color.FromArgb(184, 88, 44));
+                    SetUpdState("自动更新失败：" + err + "，请重试或查看更新帮助", Color.FromArgb(184, 88, 44));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = true;
-                    if (!TryOpenHttpUrl(u)) ShowUpdateHelp();
                     return;
                 }
 
@@ -1187,9 +1179,8 @@ public partial class MainForm
                 if (!ApplySelfUpdateFiles(exePath, updExe, expect, "", "", 0, out oldExeUsed, out oldDataUsed, out swapErr))
                 {
                     TryDeleteFile(updExe, 1);
-                    SetUpdState("原地替换失败：" + swapErr + "，已保留原程序，改为打开浏览器下载", Color.FromArgb(184, 88, 44));
+                    SetUpdState("原地替换失败：" + swapErr + "，请检查目录权限后重试", Color.FromArgb(184, 88, 44));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = true;
-                    if (!TryOpenHttpUrl(u)) ShowUpdateHelp();
                     return;
                 }
 
@@ -1219,9 +1210,8 @@ public partial class MainForm
                 {
                     RollbackSelfUpdateFiles(exePath, oldExeUsed, updExe, "", "", "");
                     TryDeleteFile(updExe, 1);
-                    SetUpdState("启动新版本失败：" + ex2.Message + "，已恢复旧版本，改为打开浏览器下载", Color.FromArgb(184, 88, 44));
+                    SetUpdState("启动新版本失败：" + ex2.Message + "，已尝试恢复旧版本", Color.FromArgb(184, 88, 44));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = true;
-                    if (!TryOpenHttpUrl(u)) ShowUpdateHelp();
                     return;
                 }
 
@@ -1270,15 +1260,14 @@ public partial class MainForm
                 catch (Exception ex2) { err = ex2.GetType().Name; }
             }
 
-            string ver = JsonField(json, "version");
-            string minVer = JsonField(json, "minVersion");
-            string dl = JsonField(json, "url");
-            string fb = JsonField(json, "fallback");
-            string notes = JsonField(json, "notes");
-            string sha = JsonField(json, "sha256");
-            string srvUrl = JsonField(json, "serversUrl");
-            string srvSha = JsonField(json, "serversSha256");
-            // JsonField 已把 \n 还原成真换行，这里不再处理
+            string ver = MiniJson.JsonField(json, "version");
+            string minVer = MiniJson.JsonField(json, "minVersion");
+            string dl = MiniJson.JsonField(json, "url");
+            string notes = MiniJson.JsonField(json, "notes");
+            string sha = MiniJson.JsonField(json, "sha256");
+            string srvUrl = MiniJson.JsonField(json, "serversUrl");
+            string srvSha = MiniJson.JsonField(json, "serversSha256");
+            // MiniJson.JsonField 已把 \n 还原成真换行，这里不再处理
 
             SafeBeginInvoke(delegate
             {
@@ -1298,20 +1287,17 @@ public partial class MainForm
 
                 updLatestVersion = ver;
                 updLatestUrl = dl;
-                updLatestFallback = fb;
                 updLatestSha = sha;
-                updLatestServersUrl = srvUrl;
-                updLatestServersSha = srvSha;
                 if (!string.IsNullOrEmpty(srvUrl))
                     SyncOnlineServersAsync(srvUrl, srvSha, false);
 
-                if (CompareVersion(ver, APP_VERSION_NUM) > 0)
+                if (CompareVersion(ver, AppInfo.APP_VERSION_NUM) > 0)
                 {
-                    bool belowMin = !string.IsNullOrEmpty(minVer) && CompareVersion(APP_VERSION_NUM, minVer) < 0;
+                    bool belowMin = !string.IsNullOrEmpty(minVer) && CompareVersion(AppInfo.APP_VERSION_NUM, minVer) < 0;
                     if (belowMin)
                         SetUpdState("⚠ 发现必要兼容更新 v" + ver + "（当前低于最低兼容版本 " + minVer + "），请立即更新", Color.FromArgb(184, 88, 44));
                     else
-                        SetUpdState("发现新版本 v" + ver + "（当前 " + APP_VERSION_NUM + "）", Color.FromArgb(20, 130, 70));
+                        SetUpdState("发现新版本 v" + ver + "（当前 " + AppInfo.APP_VERSION_NUM + "）", Color.FromArgb(20, 130, 70));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = true;
                     updLatestNotes = notes;
                     RenderChangelog();
@@ -1320,7 +1306,7 @@ public partial class MainForm
                 }
                 else
                 {
-                    SetUpdState("已是最新版本（" + APP_VERSION_NUM + "）", Color.FromArgb(60, 110, 90));
+                    SetUpdState("已是最新版本（" + AppInfo.APP_VERSION_NUM + "）", Color.FromArgb(60, 110, 90));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = false;
                     if (manual && !string.IsNullOrEmpty(notes)) updLatestNotes = notes;
                 }

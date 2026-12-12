@@ -572,6 +572,7 @@ public class WrapList : Control
     int[] labelOneW = new int[0];
     bool[] titleSingleLine = new bool[0];
     bool[] noteSingleLine = new bool[0];
+    int[] noteBelow = new int[0];
     bool measuredWithPin = false;
     bool monoMetricsReady = false;
     double monoCwA, monoPadA, monoCwB, monoPadB;
@@ -619,7 +620,7 @@ public class WrapList : Control
         HeadFont = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
         SubFont = new Font("Consolas", 9f, FontStyle.Regular);
         // 右侧指令预览的三档自适应字号（只建一次，避免每帧 new Font 泄漏 GDI）
-        noteFont = new Font("Microsoft YaHei UI", 8f, FontStyle.Italic);
+        noteFont = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular);
         noteFontS = new Font("Microsoft YaHei UI", 7f, FontStyle.Italic);
         noteFontXS = new Font("Microsoft YaHei UI", 6.2f, FontStyle.Italic);
         majorFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);
@@ -916,6 +917,7 @@ public class WrapList : Control
         labelOneW = new int[n];
         titleSingleLine = new bool[n];
         noteSingleLine = new bool[n];
+        noteBelow = new int[n];
         for (int i = 0; i < n; i++) labelOneW[i] = -1;
         layoutValid = false;
     }
@@ -1098,11 +1100,21 @@ public class WrapList : Control
                         labelOneW[i] = labelOne.Width;
                 }
 
-                if (labelOneW[i] >= 0 && nt.IndexOf('\n') < 0)
+                int actualNoteW = titleW - labelOneW[i] - 16;
+                if (labelOneW[i] < 0 || actualNoteW < 130)
                 {
-                    int actualNoteW = w - rightReserve - (leftPad + labelOneW[i] + 10) - 6;
-                    if ((noteShortFast && actualNoteW >= 160) || (noteOneMeasured && actualNoteW >= noteW))
-                        noteSingleLine[i] = true;
+                    noteBelow[i] = 8 + TextRenderer.MeasureText(measureG, text, f, new Size(titleW, 4000),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+                    actualNoteW = titleW - 6;
+                }
+                if (nt.IndexOf('\n') < 0 && ((noteShortFast && actualNoteW >= 180) || (noteOneMeasured && actualNoteW >= noteW)))
+                    noteSingleLine[i] = true;
+                if (noteBelow[i] > 0 || !noteSingleLine[i])
+                {
+                    Size ns = TextRenderer.MeasureText(measureG, nt, noteFont, new Size(actualNoteW, 4000),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                    noteSingleLine[i] = nt.IndexOf('\n') < 0 && ns.Height <= noteFont.Height + 2 && ns.Width <= actualNoteW;
+                    h = Math.Max(h, noteBelow[i] + Math.Min(140, ns.Height) + 10);
                 }
             }
         }
@@ -1739,19 +1751,25 @@ public class WrapList : Control
                                 bool titleSingle = (i < titleSingleLine.Length && titleSingleLine[i]);
                                 DrawHighlightedTitle(e.Graphics, labelText, f, titleRect, c, !isHd, titleSingle);
 
-                                // 标题旁的注解：直接复用测量阶段缓存的 labelOneW，零 MeasureText
-                                if (!isHd && i < Notes.Length && !string.IsNullOrEmpty(Notes[i]) && i < labelOneW.Length && labelOneW[i] >= 0)
+                                if (!isHd && i < Notes.Length && !string.IsNullOrEmpty(Notes[i]) && i < labelOneW.Length)
                                 {
-                                    int nx = r.X + leftPad + labelOneW[i] + 10;
+                                    int below = noteBelow[i];
+                                    int nx = r.X + leftPad + (below > 0 ? 0 : labelOneW[i] + 10);
                                     int nw = r.Right - rightReserve - nx - 6;
                                     if (nw > 40)
                                     {
-                                        TextFormatFlags nflags = TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter
-                                            | ((i < noteSingleLine.Length && noteSingleLine[i]) ? TextFormatFlags.SingleLine : TextFormatFlags.WordBreak);
-                                        TextRenderer.DrawText(e.Graphics, Notes[i], noteFont,
-                                            new Rectangle(nx, r.Y, nw, h),
-                                            dark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(132, 142, 156),
-                                            nflags);
+                                        Color muted = dark ? Color.FromArgb(171, 184, 202) : Color.FromArgb(93, 107, 127);
+                                        int top = below > 0 ? below : noteSingleLine[i] ? Math.Max(4, (h - noteFont.Height) / 2) : 5;
+                                        var noteRect = new Rectangle(nx, r.Y + top, nw, h - top - 3);
+                                        if (noteSingleLine[i]) DrawHighlightedTitle(e.Graphics, Notes[i], noteFont, noteRect, muted, true, true);
+                                        else
+                                        {
+                                            foreach (string token in HighlightTokens)
+                                                if (token.Length > 0 && Notes[i].IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
+                                                { muted = ThemePalette.AccentSoftFg; using (var hit = new SolidBrush(ThemePalette.AccentSoft)) e.Graphics.FillRectangle(hit, noteRect); break; }
+                                            TextRenderer.DrawText(e.Graphics, Notes[i], noteFont, noteRect, muted,
+                                                TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+                                        }
                                     }
                                 }
 
@@ -2221,6 +2239,9 @@ public class Toast : Form
 {
     Font font;
     string currentMsg = "";
+    string pendingStatus = "";
+    internal int PositionIndex, SizeIndex = 1, DurationIndex = 1, OpacityIndex = 2;
+    int renderedSize = 1;
     System.Windows.Forms.Timer hide;
     System.Windows.Forms.Timer fade;
     bool fadingIn = false;
@@ -2244,6 +2265,7 @@ public class Toast : Form
         hide.Tick += delegate
         {
             hide.Stop();
+            if (pendingStatus.Length != 0) { ShowPersistent(pendingStatus); return; }
             fadingIn = false;
             fadingOut = true;
             fade.Start();
@@ -2321,25 +2343,32 @@ public class Toast : Form
 
     Color AccentForMessage(string msg)
     {
-        if (persist) return Color.FromArgb(248, 113, 113);
+        if (persist) return Color.FromArgb(251, 191, 36);
         if (string.IsNullOrEmpty(msg)) return Color.FromArgb(88, 166, 255);
         if (msg.Contains("失败") || msg.Contains("错误") || msg.Contains("无法") || msg.Contains("冲突") || msg.Contains("占用"))
             return Color.FromArgb(248, 113, 113);
         if (msg.Contains("完成") || msg.Contains("已保存") || msg.Contains("已恢复") || msg.Contains("已收藏") || msg.Contains("开启"))
             return Color.FromArgb(74, 222, 128);
-        if (msg.Contains("已复制"))
+        if (msg.Contains("已复制") || msg.StartsWith("自动倒计时校准"))
             return Color.FromArgb(96, 165, 250);
         return Color.FromArgb(250, 204, 21);
     }
 
     void ComputeBounds(string msg)
     {
-        Size sz = TextRenderer.MeasureText(msg, font);
-        lastW = Math.Max(260, Math.Min(820, sz.Width + 64));
-        lastH = 44;
+        if (renderedSize != SizeIndex)
+        {
+            var replacement = new Font("Microsoft YaHei UI", 8f + SizeIndex * 2, FontStyle.Bold);
+            font.Dispose(); font = replacement; renderedSize = SizeIndex;
+        }
         Rectangle scr = Native.GetTargetScreenBounds();
+        int cap = Math.Max(160, Math.Min(820, scr.Width - 32));
+        Size sz = TextRenderer.MeasureText(msg, font, new Size(cap - 60, 400), TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak);
+        lastW = Math.Min(cap, Math.Max(240, sz.Width + 64));
+        lastH = Math.Max(40 + SizeIndex * 4, Math.Min(font.Height * 3, sz.Height) + 18);
         lastX = scr.X + (scr.Width - lastW) / 2;
-        lastY = scr.Y + 56;
+        lastY = PositionIndex == 1 ? scr.Bottom - lastH - 64 : scr.Y + 56;
+        if (PositionIndex == 2) lastX = scr.Right - lastW - 24;
     }
 
     void PushLayer()
@@ -2358,8 +2387,8 @@ public class Toast : Form
                     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
                     Color dot = AccentForMessage(currentMsg);
-                    Color fillCol = persist ? Color.FromArgb(236, 78, 22, 26) : Color.FromArgb(236, 17, 24, 36);
-                    Color edgeCol = persist ? Color.FromArgb(210, 220, 82, 82) : Color.FromArgb(145, dot.R, dot.G, dot.B);
+                    Color fillCol = Color.FromArgb(160 + 38 * OpacityIndex, 17, 24, 36);
+                    Color edgeCol = Color.FromArgb(145, dot.R, dot.G, dot.B);
 
                     var pill = new Rectangle(1, 1, w - 3, h - 3);
                     using (var br = new SolidBrush(fillCol))
@@ -2379,8 +2408,8 @@ public class Toast : Form
                         sf.Alignment = StringAlignment.Near;
                         sf.LineAlignment = StringAlignment.Center;
                         sf.Trimming = StringTrimming.EllipsisCharacter;
-                        sf.FormatFlags = StringFormatFlags.NoWrap;
-                        g.DrawString(currentMsg, font, tb, new RectangleF(34, 0, w - 48, h), sf);
+                        sf.FormatFlags = StringFormatFlags.LineLimit;
+                        g.DrawString(currentMsg, font, tb, new RectangleF(34, 4, w - 48, h - 8), sf);
                     }
                 }
                 byte alpha = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(curAlpha * 255f)));
@@ -2405,6 +2434,7 @@ public class Toast : Form
         PushLayer();
         if (fadingIn) fade.Start();
         hide.Stop();
+        hide.Interval = DurationIndex == 0 ? 1000 : DurationIndex == 1 ? 1800 : 3000;
         hide.Start();
     }
 
@@ -2412,6 +2442,8 @@ public class Toast : Form
     {
         if (IsDisposed) return;
         string msg = text ?? "";
+        pendingStatus = msg;
+        if (hide.Enabled) return;
         if (persist && isShown && currentMsg == msg) return;
         currentMsg = msg;
         persist = true;
@@ -2430,6 +2462,7 @@ public class Toast : Form
 
     public void HideIfPersistent()
     {
+        pendingStatus = "";
         if (IsDisposed || !persist) return;
         persist = false;
         fadingIn = false;
@@ -2513,7 +2546,18 @@ public class CrosshairPreview : Panel
         {
             int ox = Overlay.ClampOffset(Source.OffsetX);
             int oy = Overlay.ClampOffset(Source.OffsetY);
-            Source.DrawCrosshair(g, cx + ox, cy + oy);
+            if (Source.OpacityPct == 100) Source.DrawCrosshair(g, cx + ox, cy + oy);
+            else
+            {
+                using (var layer = new Bitmap(240, 240))
+                using (var attr = new System.Drawing.Imaging.ImageAttributes())
+                {
+                    using (var paint = Graphics.FromImage(layer)) Source.DrawCrosshair(paint, 120, 120);
+                    var alpha = new System.Drawing.Imaging.ColorMatrix { Matrix33 = Source.OpacityPct / 100f };
+                    attr.SetColorMatrix(alpha);
+                    g.DrawImage(layer, new Rectangle(w / 2 + ox - 120, h / 2 + oy - 120, 240, 240), 0, 0, 240, 240, GraphicsUnit.Pixel, attr);
+                }
+            }
 
             if (ox != 0 || oy != 0)
             {
@@ -2531,10 +2575,9 @@ public class CrosshairPreview : Panel
         using (var borderPen = new Pen(ThemePalette.Border, 1f))
             g.DrawRectangle(borderPen, 0, 0, w - 1, h - 1);
 
-        string bgLabel = (bgMode == 0) ? "暗底" : (bgMode == 1 ? "亮底" : "棋盘");
         using (var pillBg = new SolidBrush(Color.FromArgb(165, 15, 20, 28)))
             Native.FillRoundedRect(g, pillBg, new Rectangle(6, h - 25, w - 12, 19), 4);
-        TextRenderer.DrawText(g, "左键换色 · 右键切底(" + bgLabel + ")", Font,
+        TextRenderer.DrawText(g, Source != null && Source.CustomImage != null ? "右键切换预览背景" : "左键换色 · 右键切换背景", Font,
             new Rectangle(6, h - 25, w - 12, 19), Color.FromArgb(225, 232, 242),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }

@@ -18,372 +18,8 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
-    // ===== A2S 网络查询引擎（带超时 DNS 解析与分包重组）=====
-    static byte[] A2SReq(byte[] challenge)
-    {
-        var ms = new MemoryStream();
-        ms.Write(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, 0, 4);
-        byte[] q = Encoding.ASCII.GetBytes("TSource Engine Query");
-        ms.Write(q, 0, q.Length);
-        ms.WriteByte(0);
-        if (challenge != null) ms.Write(challenge, 0, 4);
-        return ms.ToArray();
-    }
-
-    static IPEndPoint ResolveEndPoint(string host, int port, int timeoutMs)
-    {
-        IPAddress ip;
-        if (IPAddress.TryParse(host, out ip))
-            return new IPEndPoint(ip, port);
-        try
-        {
-            IPAddress[] addrs = null;
-            using (var done = new ManualResetEventSlim(false))
-            {
-                Dns.BeginGetHostAddresses(host, delegate(IAsyncResult ar)
-                {
-                    try { addrs = Dns.EndGetHostAddresses(ar); }
-                    catch { }
-                    try { done.Set(); }
-                    catch { }
-                }, null);
-                if (!done.Wait(Math.Max(300, timeoutMs)))
-                    return null;
-            }
-            if (addrs == null) return null;
-            for (int i = 0; i < addrs.Length; i++)
-                if (addrs[i].AddressFamily == AddressFamily.InterNetwork)
-                    return new IPEndPoint(addrs[i], port);
-            if (addrs.Length > 0) return new IPEndPoint(addrs[0], port);
-        }
-        catch { }
-        return null;
-    }
-
-    static bool IsSimpleHeader(byte[] buf, byte type)
-    {
-        return buf != null && buf.Length >= 5
-            && buf[0] == 0xFF && buf[1] == 0xFF && buf[2] == 0xFF && buf[3] == 0xFF
-            && buf[4] == type;
-    }
-
-    static bool IsSplitHeader(byte[] buf)
-    {
-        return buf != null && buf.Length > 12
-            && buf[0] == 0xFE && buf[1] == 0xFF && buf[2] == 0xFF && buf[3] == 0xFF;
-    }
-
-    static bool SameEndPoint(IPEndPoint a, IPEndPoint b)
-    {
-        return a != null && b != null && a.Port == b.Port && a.Address.Equals(b.Address);
-    }
-
-    static byte[] ReceiveA2SPayload(UdpClient udp, IPEndPoint ep, byte[] first)
-    {
-        if (first == null || first.Length < 5) return null;
-        if (first[0] == 0xFF && first[1] == 0xFF && first[2] == 0xFF && first[3] == 0xFF)
-            return first;
-        if (!IsSplitHeader(first)) return null;
-        if ((first[7] & 0x80) != 0) return null; // BZip2 压缩分片不直接拼接
-
-        int total = first[8];
-        int idx0 = first[9];
-        if (total <= 0 || total > 16 || idx0 < 0 || idx0 >= total) return null;
-
-        byte id0 = first[4], id1 = first[5], id2 = first[6], id3 = first[7];
-        byte[][] chunks = new byte[total][];
-        chunks[idx0] = new byte[first.Length - 12];
-        Array.Copy(first, 12, chunks[idx0], 0, chunks[idx0].Length);
-        int received = 1;
-
-        int guard = 0;
-        while (received < total && guard < 24)
-        {
-            guard++;
-            byte[] rr;
-            IPEndPoint from = new IPEndPoint(IPAddress.Any, 0);
-            try { rr = udp.Receive(ref from); }
-            catch { break; }
-            if (!SameEndPoint(from, ep) || !IsSplitHeader(rr)) continue;
-            if (rr[4] != id0 || rr[5] != id1 || rr[6] != id2 || rr[7] != id3) continue;
-            if (rr[8] != total) continue;
-            int idx = rr[9];
-            if (idx >= 0 && idx < total && chunks[idx] == null)
-            {
-                chunks[idx] = new byte[rr.Length - 12];
-                Array.Copy(rr, 12, chunks[idx], 0, chunks[idx].Length);
-                received++;
-            }
-        }
-        if (received < total) return null;
-
-        var ms = new MemoryStream();
-        for (int i = 0; i < total; i++)
-        {
-            byte[] ch = chunks[i];
-            if (ch == null || ch.Length > 65536 || ms.Length + ch.Length > 65536) return null;
-            ms.Write(ch, 0, ch.Length);
-        }
-        return ms.ToArray();
-    }
-
-    static bool A2SQuery(string host, int port, int timeoutMs, out string name, out int players, out int maxPlayers)
-    {
-        string dummyMap;
-        int dummyPing;
-        return A2SQuery(host, port, timeoutMs, out name, out dummyMap, out dummyPing, out players, out maxPlayers);
-    }
-
-    static bool A2SQuery(string host, int port, int timeoutMs, out string name, out string map, out int pingMs, out int players, out int maxPlayers)
-    {
-        name = "";
-        map = "";
-        pingMs = -1;
-        players = 0;
-        maxPlayers = 0;
-        try
-        {
-            var ep = ResolveEndPoint(host, port, timeoutMs);
-            if (ep == null) return false;
-            using (var udp = new UdpClient(ep.AddressFamily))
-            {
-                udp.Client.ReceiveTimeout = timeoutMs;
-                udp.Client.SendTimeout = timeoutMs;
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                byte[] req = A2SReq(null);
-                udp.Send(req, req.Length, ep);
-                IPEndPoint from = new IPEndPoint(ep.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
-                byte[] resp = udp.Receive(ref from);
-                long rtt = sw.ElapsedMilliseconds;
-                if (!SameEndPoint(from, ep)) return false;
-
-                int tries = 0;
-                while (resp != null && resp.Length >= 9 && IsSimpleHeader(resp, 0x41) && tries < 2)
-                {
-                    tries++;
-                    sw.Restart();
-                    byte[] req2 = A2SReq(new byte[] { resp[5], resp[6], resp[7], resp[8] });
-                    udp.Send(req2, req2.Length, ep);
-                    from = new IPEndPoint(ep.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
-                    resp = udp.Receive(ref from);
-                    rtt = sw.ElapsedMilliseconds;
-                    if (!SameEndPoint(from, ep)) return false;
-                }
-
-                resp = ReceiveA2SPayload(udp, ep, resp);
-                if (resp == null || resp.Length < 6 || !IsSimpleHeader(resp, 0x49)) return false;
-                pingMs = (int)Math.Max(1, Math.Min(9999, rtt));
-                int p = 6;
-                int nend = p;
-                while (nend < resp.Length && resp[nend] != 0) nend++;
-                if (nend >= resp.Length) return false;
-                name = Encoding.UTF8.GetString(resp, p, Math.Max(0, nend - p));
-                p = nend + 1;
-
-                // 第 1 个附带字段为当前地图名，后面 2 个为 folder 与 game
-                for (int i = 0; i < 3; i++)
-                {
-                    int start = p;
-                    while (p < resp.Length && resp[p] != 0) p++;
-                    if (p >= resp.Length) return false;
-                    if (i == 0) map = Encoding.UTF8.GetString(resp, start, Math.Max(0, p - start));
-                    p++;
-                }
-
-                p += 2; // AppID
-                if (p + 1 >= resp.Length) return false;
-                players = resp[p];
-                maxPlayers = resp[p + 1];
-                return true;
-            }
-        }
-        catch { return false; }
-    }
-
-
-    internal const string SERVER_STATUS_API_URL = "https://rx-tools.pages.dev/api/server-status";
-    internal const string SERVER_STATUS_DIRECT_URL = "https://neomio.nigigasaki.live/status.php";
-
-    internal static Dictionary<string, ServerRoundState> FetchServerStatusWithFallback(
-        Func<string, string> httpGet, long nowTicks, out bool usedFallback, out string errLog)
-    {
-        usedFallback = false;
-        errLog = "";
-        if (httpGet == null) return null;
-
-        string primaryErr = "";
-        try
-        {
-            string raw1 = httpGet(SERVER_STATUS_API_URL);
-            var parsed1 = ParseServerStatusJson(raw1, nowTicks);
-            if (parsed1 != null && parsed1.Count > 0) return parsed1;
-            primaryErr = "empty or invalid proxy json";
-        }
-        catch (Exception ex)
-        {
-            primaryErr = ex.Message;
-        }
-
-        // 中转站不可达时，兜底直连源站（按 15 秒桶带查询参数避开本地过期缓存）
-        string fallbackErr = "";
-        try
-        {
-            long bucket = (long)((DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds / 15.0);
-            string directUrl = SERVER_STATUS_DIRECT_URL + "?_=" + bucket;
-            string raw2 = httpGet(directUrl);
-            var parsed2 = ParseServerStatusJson(raw2, nowTicks);
-            if (parsed2 != null && parsed2.Count > 0)
-            {
-                usedFallback = true;
-                errLog = "proxy=" + primaryErr;
-                return parsed2;
-            }
-            fallbackErr = "empty or invalid direct json";
-        }
-        catch (Exception ex2)
-        {
-            fallbackErr = ex2.Message;
-        }
-
-        errLog = "proxy=" + primaryErr + "; direct=" + fallbackErr;
-        return null;
-    }
-
-    internal sealed class ServerRoundState
-    {
-        public string Key = "";
-        public int RoundsLeft = -1;
-        public int RoundTimeLeft = -1;
-        public string RoundPhase = "";
-        public long ServerTime = 0;
-        public long UpdatedAt = 0;
-        public long ReceivedTicks = 0;
-
-        public int GetLiveRemainSec(long nowTicks)
-        {
-            if (RoundTimeLeft < 0) return -1;
-            long sampleAge = (ServerTime > 0 && UpdatedAt > 0) ? Math.Max(0L, ServerTime - UpdatedAt) : 0L;
-            long freq = System.Diagnostics.Stopwatch.Frequency;
-            long elapsedSec = (freq > 0 && nowTicks > ReceivedTicks && ReceivedTicks > 0)
-                ? (long)((nowTicks - ReceivedTicks) / (double)freq)
-                : 0L;
-            if (sampleAge + elapsedSec > 90L) return -1;
-            return (int)Math.Max(0L, (long)RoundTimeLeft - sampleAge - elapsedSec);
-        }
-    }
-
-    static string JsonDictStr(Dictionary<string, object> d, string key)
-    {
-        object v;
-        if (d == null || !d.TryGetValue(key, out v) || v == null) return "";
-        var s = v as string;
-        if (s != null) return s;
-        return Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? "";
-    }
-
-    static long JsonDictLong(Dictionary<string, object> d, string key, long defVal)
-    {
-        object v;
-        if (d == null || !d.TryGetValue(key, out v) || v == null) return defVal;
-        try { return Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture); }
-        catch { return defVal; }
-    }
-
-    static int JsonDictInt(Dictionary<string, object> d, string key, int defVal)
-    {
-        object v;
-        if (d == null || !d.TryGetValue(key, out v) || v == null) return defVal;
-        try { return Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture); }
-        catch { return defVal; }
-    }
-
-    internal static Dictionary<string, ServerRoundState> ParseServerStatusJson(string json, long nowTicks)
-    {
-        if (string.IsNullOrEmpty(json)) return null;
-        Dictionary<string, object> root;
-        try { root = MiniJson.Parse(json) as Dictionary<string, object>; }
-        catch { return null; }
-        if (root == null) return null;
-
-        object srvObj;
-        if (!root.TryGetValue("servers", out srvObj)) return null;
-        var arr = srvObj as List<object>;
-        if (arr == null) return null;
-
-        long topSrvTime = JsonDictLong(root, "server_time", 0L);
-        var map = new Dictionary<string, ServerRoundState>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < arr.Count && i < 128; i++)
-        {
-            var item = arr[i] as Dictionary<string, object>;
-            if (item == null) continue;
-            string ip = JsonDictStr(item, "ip").Trim();
-            int port = JsonDictInt(item, "port", 0);
-            if (ip.Length == 0 || port < 1 || port > 65535) continue;
-
-            var st = new ServerRoundState();
-            st.Key = ip + ":" + port;
-            st.RoundsLeft = JsonDictInt(item, "rounds_left", -1);
-            st.RoundTimeLeft = JsonDictInt(item, "round_time_left", -1);
-            st.RoundPhase = JsonDictStr(item, "round_phase").Trim();
-            st.ServerTime = topSrvTime;
-            st.UpdatedAt = JsonDictLong(item, "updated_at", topSrvTime);
-            st.ReceivedTicks = nowTicks;
-            map[st.Key] = st;
-        }
-        return map;
-    }
-
-    internal static void MergeServerRoundStates(Dictionary<string, ServerRoundState> currentMap, Dictionary<string, ServerRoundState> incomingMap)
-    {
-        if (currentMap == null || incomingMap == null) return;
-        foreach (KeyValuePair<string, ServerRoundState> kv in incomingMap)
-        {
-            ServerRoundState next = kv.Value;
-            if (next == null) continue;
-            ServerRoundState prev;
-            if (currentMap.TryGetValue(kv.Key, out prev) && prev != null)
-            {
-                // 命中同一份 15 秒边缘缓存（server_time 与 updated_at 未变）时，保留原本地计时起点不跳表
-                if (next.ServerTime > 0 && prev.ServerTime > 0
-                    && next.ServerTime == prev.ServerTime && next.UpdatedAt == prev.UpdatedAt)
-                {
-                    continue;
-                }
-            }
-            currentMap[kv.Key] = next;
-        }
-    }
-
-    internal static string FormatRoundCell(ServerRoundState st, long nowTicks, out int badgeKind)
-    {
-        badgeKind = 0;
-        if (st == null) return "—";
-        string rPrefix = (st.RoundsLeft >= 0) ? ("剩" + st.RoundsLeft + "局 ") : "";
-        int liveSec = st.GetLiveRemainSec(nowTicks);
-        bool isNuke = !string.IsNullOrEmpty(st.RoundPhase) && st.RoundPhase.IndexOf("核弹", StringComparison.Ordinal) >= 0;
-
-        if (liveSec < 0)
-        {
-            if (!string.IsNullOrEmpty(st.RoundPhase)) return rPrefix + st.RoundPhase;
-            return rPrefix.Length > 0 ? rPrefix.Trim() : "—";
-        }
-
-        string mmss = (liveSec / 60).ToString("00") + ":" + (liveSec % 60).ToString("00");
-        if (isNuke)
-        {
-            badgeKind = 2;
-            return rPrefix + "核弹" + mmss;
-        }
-        badgeKind = 1;
-        return rPrefix + mmss;
-    }
-
-    static string AddrOf(string entry)
-    {
-        if (string.IsNullOrEmpty(entry)) return "";
-        int bar = entry.IndexOf('|');
-        return (bar >= 0 ? entry.Substring(0, bar) : entry).Trim();
-    }
+    void LoadFavs() { favList = ServerListService.LoadFavorites(paths.Favorites); }
+    bool SaveFavs() { return ServerListService.SaveFavorites(paths.Favorites, favList); }
 
     int laidW = -1, laidH = -1;
 
@@ -434,50 +70,46 @@ public partial class MainForm
             }
         }
 
-        int bar2Y = 112;
-        int listTop = 148;
-
+        bool expand = joinOptionsOpen || m != 3;
+        pnlSlotOpts.Visible = m == 3 && expand;
+        btnJoinOptions.Visible = m == 3;
+        btnJoinOptions.Text = expand ? "收起设置  ▲" : "进服设置  ▼";
+        btnJoinOptions.SetBounds(W - 116, 7, 108, 32);
+        joinSummary.Visible = m == 3 && !expand;
+        joinSummary.SetBounds(435, 12, Math.Max(0, W - 558), 24);
+        int bar2Y = expand ? 114 : 52;
+        int listTop = bar2Y + 38;
+        bool tap = m == 0;
+        serverSearch.Visible = serverFilter.Visible = btnServerAdd.Visible = !tap;
         int bx = W - 8;
-        if (btnRefreshFav != null)
+        btnServerAdd.SetBounds(bx - 78, bar2Y, 78, 30);
+        btnRefreshFav.SetBounds(bx - 188, bar2Y, 104, 30);
+        btnSyncSrv.SetBounds(bx - 282, bar2Y, 88, 30);
+        btnUncheckAll.SetBounds(bx - 360, bar2Y, 72, 30);
+        btnCheckAll.SetBounds(bx - 424, bar2Y, 58, 30);
+        int filterRight = bx - (m == 1 ? 290 : 432);
+        serverFilter.SetBounds(filterRight - 121, bar2Y + 3, 121, 26);
+        serverSearch.SetBounds(8, bar2Y + 3, Math.Max(120, filterRight - 146), 26);
+        bool add = !tap && (serverAddOpen || m == 1);
+        btnServerAdd.Text = add && m != 1 ? "收起" : "＋ 添加";
+        lblNewIp.Visible = txtNewIp.Visible = lblNewAlias.Visible = txtNewAlias.Visible = btnAddFav.Visible = btnPasteFav.Visible = add;
+        int hintY = H - 46;
+        int ipY = hintY - 34;
+        lblJoinHint.SetBounds(8, hintY + 2, W - 16, 42);
+        lblListHint.SetBounds(8, ipY + 5, W - 200, 24);
+        btnEditFav.SetBounds(W - 178, ipY, 76, 30);
+        btnDelFav.SetBounds(W - 96, ipY, 88, 30);
+        if (add)
         {
-            btnRefreshFav.SetBounds(bx - 104, bar2Y, 104, 28);
-            bx -= 112;
+            ipY -= 36;
+            lblNewIp.SetBounds(8, ipY + 6, 54, 22);
+            txtNewIp.SetBounds(64, ipY + 2, 204, 26);
+            lblNewAlias.SetBounds(276, ipY + 6, 46, 22);
+            txtNewAlias.SetBounds(322, ipY + 2, Math.Max(110, W - 554), 26);
+            btnAddFav.SetBounds(W - 224, ipY, 104, 30);
+            btnPasteFav.SetBounds(W - 114, ipY, 106, 30);
         }
-        if (btnSyncSrv != null)
-        {
-            btnSyncSrv.SetBounds(bx - 82, bar2Y, 82, 28);
-            bx -= 90;
-        }
-        if (btnUncheckAll != null)
-        {
-            btnUncheckAll.SetBounds(bx - 74, bar2Y, 74, 28);
-            bx -= 80;
-        }
-        if (btnCheckAll != null)
-        {
-            btnCheckAll.SetBounds(bx - 64, bar2Y, 64, 28);
-            bx -= 72;
-        }
-        if (lblListHint != null) lblListHint.SetBounds(8, bar2Y + 6, Math.Max(120, bx - 12), 22);
-
-        int pageW = W + 16;
-        LayoutToolBar();
-
-        int hintH = 42;
-        int hintY = H - 6 - hintH;
-        int ipY = hintY - 36;
-        if (ipY < listTop + 80) ipY = listTop + 80;
-
-        if (lblJoinHint != null) lblJoinHint.SetBounds(8, hintY, W - 16, hintH);
-        if (lblNewIp != null) lblNewIp.SetBounds(8, ipY + 6, 54, 22);
-        if (txtNewIp != null) txtNewIp.SetBounds(64, ipY + 2, 176, 26);
-        if (lblNewAlias != null) lblNewAlias.SetBounds(248, ipY + 6, 40, 22);
-        if (txtNewAlias != null) txtNewAlias.SetBounds(290, ipY + 2, 96, 26);
-        if (btnAddFav != null) btnAddFav.SetBounds(394, ipY, 104, 30);
-        if (btnPasteFav != null) btnPasteFav.SetBounds(504, ipY, 84, 30);
-        if (btnEditFav != null) btnEditFav.SetBounds(594, ipY, 76, 30);
-        if (btnDelFav != null) btnDelFav.SetBounds(676, ipY, 88, 30);
-
+        if (tap) listTop = 116;
         int listBottom = (m == 0) ? (hintY - 8) : (ipY - 10);
         int listH = Math.Max(80, listBottom - listTop);
         if (lblTapGuide != null) lblTapGuide.SetBounds(8, listTop, W - 16, listH);
@@ -486,10 +118,10 @@ public partial class MainForm
         {
             bool wide = (W >= 840);
             int wAlias = wide ? 90 : 84;
-            int wMap = wide ? 104 : 84;
+            int wMap = wide ? 104 : 72;
             int wRound = wide ? 116 : 110;
-            int wPing = 66;
-            int wPl = wide ? 102 : 98;
+            int wPing = 58;
+            int wPl = wide ? 126 : 113;
             int wAddr = wide ? 158 : 152;
             int wReal = Math.Max(110, W - 16 - wAlias - wMap - wRound - wPing - wPl - wAddr - 26);
             lvSrv.Columns[0].Width = wAlias;
@@ -515,15 +147,15 @@ public partial class MainForm
     int SelectedFavIndex()
     {
         if (lvSrv == null || lvSrv.SelectedIndices.Count == 0) return -1;
-        if (lvSrv.FocusedItem != null && lvSrv.FocusedItem.Selected) return lvSrv.FocusedItem.Index;
-        return lvSrv.SelectedIndices[0];
+        if (lvSrv.FocusedItem != null && lvSrv.FocusedItem.Selected) return serverRows.IndexOf(lvSrv.FocusedItem);
+        return serverRows.IndexOf(lvSrv.SelectedItems[0]);
     }
 
     List<int> SelectedIndexList()
     {
         var list = new List<int>();
         if (lvSrv == null) return list;
-        foreach (ListViewItem it in lvSrv.SelectedItems) list.Add(it.Index);
+        foreach (ListViewItem it in lvSrv.SelectedItems) list.Add(serverRows.IndexOf(it));
         list.Sort();
         return list;
     }
@@ -531,8 +163,8 @@ public partial class MainForm
     string SelectedAddr()
     {
         int i = SelectedFavIndex();
-        if (i < 0 || i >= lvSrv.Items.Count) return "";
-        return Convert.ToString(lvSrv.Items[i].Tag);
+        if (i < 0 || i >= serverRows.Count) return "";
+        return Convert.ToString(serverRows[i].Tag);
     }
 
     void FillSrvList() { FillSrvList(null); }
@@ -548,11 +180,10 @@ public partial class MainForm
 
         var checks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         string oldSel = SelectedAddr();
-        for (int i = 0; i < lvSrv.Items.Count; i++)
-        {
-            string t = Convert.ToString(lvSrv.Items[i].Tag);
-            if (t != null) checks[t] = lvSrv.Items[i].Checked;
-        }
+        foreach (var row in serverRows) checks[(string)row.Tag] = row.Checked;
+        serverRows.Clear();
+        if (retryTimer != null) retryTimer.Stop();
+        retryList.Clear();
         if (string.IsNullOrEmpty(selectAddr)) selectAddr = oldSel;
 
         suppressListCheck = true;
@@ -570,7 +201,7 @@ public partial class MainForm
             favName[i] = "";
             favMap[i] = "";
             favPing[i] = -1;
-            string addr = AddrOf(favList[i]);
+            string addr = ServerListService.AddrOf(favList[i]);
             string[] parts = favList[i].Split('|');
             string nm = (parts.Length > 1) ? parts[1].Trim() : "";
             string cached = (parts.Length > 2) ? parts[2].Trim() : "";
@@ -589,8 +220,9 @@ public partial class MainForm
             if (chkPrefAuthoritative) want = chkPref.Contains(addr);   // 刚读完 ini：以文件为准
             else if (checks.ContainsKey(addr)) want = checks[addr];    // 运行中重建：保持现状
             else if (chkPrefLoaded) want = chkPref.Contains(addr);
-            else want = true;                                          // 从没存过 → 默认全选
+            else want = false;                                         // 新服务器需明确勾选
             it.Checked = want;
+            serverRows.Add(it);
             lvSrv.Items.Add(it);
             UpdateSrvRow(i);
         }
@@ -601,7 +233,7 @@ public partial class MainForm
         int sel = -1;
         for (int i = 0; i < lvSrv.Items.Count; i++)
             if (string.Equals(Convert.ToString(lvSrv.Items[i].Tag), selectAddr, StringComparison.OrdinalIgnoreCase)) { sel = i; break; }
-        if (sel < 0 && lvSrv.Items.Count > 0) sel = 0;
+        pendingSelAddr = "";
         if (sel >= 0)
         {
             lvSrv.Items[sel].Selected = true;
@@ -609,22 +241,26 @@ public partial class MainForm
             lvSrv.EnsureVisible(sel);
             pendingSelAddr = Convert.ToString(lvSrv.Items[sel].Tag);
         }
+        FilterServers();
+        SyncActiveTargets();
         UpdateJoinHint();
+        RefreshTimerAutoServerCombo();
     }
 
     void UpdateSrvRow(int i)
     {
-        if (lvSrv == null || i < 0 || i >= lvSrv.Items.Count || i >= favCount.Length || i >= favList.Length) return;
-        ListViewItem it = lvSrv.Items[i];
+        if (lvSrv == null || i < 0 || i >= serverRows.Count || i >= favCount.Length || i >= favList.Length) return;
+        ListViewItem it = serverRows[i];
         it.UseItemStyleForSubItems = false;
 
         string[] parts = favList[i].Split('|');
         string alias = (parts.Length > 1) ? parts[1].Trim() : "";
         string addr = parts[0].Trim();
-        bool isCurrentTarget = (typingOn || slotWatchOn) && autoOn && !string.IsNullOrEmpty(currentTargetAddr)
-            && string.Equals(addr, currentTargetAddr, StringComparison.OrdinalIgnoreCase);
+        bool isCurrentTarget = (joinSession.Typing || joinSession.Watching) && joinSession.Active && !string.IsNullOrEmpty(joinSession.CurrentAddress)
+            && string.Equals(addr, joinSession.CurrentAddress, StringComparison.OrdinalIgnoreCase);
 
         string col0 = isCurrentTarget ? ("▶ " + (alias.Length > 0 ? alias : "目标服")) : alias;
+        if (serverStars.Contains(addr)) col0 = "★ " + col0;
         if (it.SubItems[0].Text != col0) it.SubItems[0].Text = col0;
         Color rowBg = IsDark ? Color.FromArgb(13, 17, 23) : Color.White;
         it.BackColor = rowBg;
@@ -681,7 +317,8 @@ public partial class MainForm
         else
         {
             bool full = favMax[i] > 0 && favCount[i] >= favMax[i];
-            txt = favCount[i] + "/" + favMax[i] + (full ? " [满]" : " [空]");
+            bool eligible = JoinSession.IsSlotAvailable(favCount[i], favMax[i], JoinSession.SlotMinFreeForVip(slotHasVip == 1));
+            txt = favCount[i] + "/" + favMax[i] + (full ? " 满员" : eligible ? " 可进" : " 预留");
             capTag = new int[] { favCount[i], favMax[i] };
             if (IsDark)
             {
@@ -693,6 +330,7 @@ public partial class MainForm
                 fg = full ? Color.FromArgb(185, 28, 28) : Color.FromArgb(21, 128, 61);
                 bg = full ? Color.FromArgb(254, 226, 226) : Color.FromArgb(220, 252, 231);
             }
+            if (!full && !eligible) { fg = ThemePalette.Warning; bg = ThemePalette.WarningSoft; }
             boldCount = true;
         }
         if (it.SubItems[5].Text != txt) it.SubItems[5].Text = txt;
@@ -702,7 +340,7 @@ public partial class MainForm
         it.SubItems[5].Font = TrackFont("Microsoft YaHei UI", 9f, boldCount ? FontStyle.Bold : FontStyle.Regular);
 
         it.SubItems[6].ForeColor = IsDark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(100, 116, 139);
-        if (lvSrv.IsHandleCreated) lvSrv.Invalidate(it.Bounds);
+        if (lvSrv.IsHandleCreated && it.ListView == lvSrv) lvSrv.Invalidate(it.Bounds);
     }
 
     bool ApplySrvRoundSubItem(string addr, ListViewItem it, Color rowBg, long nowTicks)
@@ -711,7 +349,7 @@ public partial class MainForm
         ServerRoundState st = null;
         if (!string.IsNullOrEmpty(addr)) srvRoundMap.TryGetValue(addr, out st);
         int kind;
-        string rtxt = FormatRoundCell(st, nowTicks, out kind);
+        string rtxt = ServerStatusService.FormatRoundCell(st, nowTicks, out kind);
         Color rfg = ThemePalette.TextMuted;
         Color rbg = rowBg;
         bool rbold = false;
@@ -773,9 +411,14 @@ public partial class MainForm
             try
             {
                 long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                parsed = FetchServerStatusWithFallback(
+                parsed = ServerStatusService.FetchServerStatusWithFallback(
                     delegate(string targetUrl) { return HttpGetStatusText(targetUrl, 4500); },
                     nowTicks, out usedFallback, out errMsg);
+                if (parsed != null)
+                {
+                    long received = System.Diagnostics.Stopwatch.GetTimestamp();
+                    foreach (ServerRoundState state in parsed.Values) state.ReceivedTicks = received;
+                }
             }
             catch (Exception ex)
             {
@@ -803,8 +446,9 @@ public partial class MainForm
                 else if (!usedFallback && srvStatusFallbackMode)
                     Native.Log("srv status recovered to proxy");
                 srvStatusFallbackMode = usedFallback;
-                MergeServerRoundStates(srvRoundMap, parsed);
+                ServerStatusService.MergeServerRoundStates(srvRoundMap, parsed);
                 RefreshSrvRoundCells();
+                if (timerAutoSync) SyncTimerFromServerStatus(false);
                 UpdateJoinHint();
             });
         });
@@ -813,30 +457,30 @@ public partial class MainForm
     void RefreshActiveTargetRowHighlight()
     {
         if (lvSrv == null) return;
-        for (int i = 0; i < lvSrv.Items.Count && i < favList.Length; i++)
+        for (int i = 0; i < serverRows.Count && i < favList.Length; i++)
             UpdateSrvRow(i);
     }
 
     void SortSrvListByColumn(int col)
     {
-        if (lvSrv == null || favList.Length <= 1 || favPending > 0) return;
         if (srvSortCol == col) srvSortAsc = !srvSortAsc;
         else { srvSortCol = col; srvSortAsc = true; }
+        FilterServers();
+        SaveSettings();
+    }
 
-        int n = favList.Length;
-        var checks = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < lvSrv.Items.Count; i++)
-        {
-            string a = Convert.ToString(lvSrv.Items[i].Tag);
-            if (a != null) checks[a] = lvSrv.Items[i].Checked;
-        }
-        string selAddr = SelectedAddr();
-
+    int[] ServerOrder()
+    {
+        int col = srvSortCol, n = serverRows.Count;
+        long sortTime = System.Diagnostics.Stopwatch.GetTimestamp();
         int[] order = new int[n];
         for (int i = 0; i < n; i++) order[i] = i;
 
         Array.Sort(order, delegate(int a, int b)
         {
+            bool first = serverStars.Contains((string)serverRows[a].Tag), second = serverStars.Contains((string)serverRows[b].Tag);
+            if (first != second) return first ? -1 : 1;
+            if (col < 0) return a.CompareTo(b);
             int cmp = 0;
             if (col == 0)
             {
@@ -861,9 +505,9 @@ public partial class MainForm
             else if (col == 3)
             {
                 ServerRoundState sa = null, sb = null;
-                srvRoundMap.TryGetValue(AddrOf(favList[a]), out sa);
-                srvRoundMap.TryGetValue(AddrOf(favList[b]), out sb);
-                long nowT = System.Diagnostics.Stopwatch.GetTimestamp();
+                srvRoundMap.TryGetValue(ServerListService.AddrOf(favList[a]), out sa);
+                srvRoundMap.TryGetValue(ServerListService.AddrOf(favList[b]), out sb);
+                long nowT = sortTime;
                 int la = (sa != null) ? sa.GetLiveRemainSec(nowT) : -1;
                 int lb = (sb != null) ? sb.GetLiveRemainSec(nowT) : -1;
                 int ra = (la >= 0) ? 0 : (sa != null ? 1 : 2);
@@ -888,77 +532,22 @@ public partial class MainForm
             }
             else
             {
-                cmp = string.Compare(AddrOf(favList[a]), AddrOf(favList[b]), StringComparison.OrdinalIgnoreCase);
+                cmp = string.Compare(ServerListService.AddrOf(favList[a]), ServerListService.AddrOf(favList[b]), StringComparison.OrdinalIgnoreCase);
             }
-            return srvSortAsc ? cmp : -cmp;
+            return cmp == 0 ? a.CompareTo(b) : srvSortAsc ? cmp : -cmp;
         });
+        return order;
+    }
 
-        string[] newFav = new string[n];
-        int[] newCnt = new int[n];
-        int[] newMax = new int[n];
-        string[] newNam = new string[n];
-        string[] newMap = new string[n];
-        int[] newPing = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            int old = order[i];
-            newFav[i] = favList[old];
-            newCnt[i] = old < favCount.Length ? favCount[old] : -2;
-            newMax[i] = old < favMax.Length ? favMax[old] : 0;
-            newNam[i] = old < favName.Length ? favName[old] : "";
-            newMap[i] = old < favMap.Length ? favMap[old] : "";
-            newPing[i] = old < favPing.Length ? favPing[old] : -1;
-        }
-        favList = newFav;
-        SaveFavs();
-
-        suppressListCheck = true;
-        lvSrv.BeginUpdate();
-        lvSrv.Items.Clear();
-        favCount = newCnt;
-        favMax = newMax;
-        favName = newNam;
-        favMap = newMap;
-        favPing = newPing;
-        for (int i = 0; i < n; i++)
-        {
-            string addr = AddrOf(favList[i]);
-            string[] parts = favList[i].Split('|');
-            string nm = (parts.Length > 1) ? parts[1].Trim() : "";
-            string cached = favName[i] ?? "";
-            var it = new ListViewItem(nm);
-            it.UseItemStyleForSubItems = false;
-            it.SubItems.Add(cached.Length > 0 ? cached : "—");
-            it.SubItems.Add("—");
-            it.SubItems.Add("—");
-            it.SubItems.Add("—");
-            it.SubItems.Add("—");
-            it.SubItems.Add(addr);
-            it.Tag = addr;
-            it.Checked = !checks.ContainsKey(addr) || checks[addr];
-            lvSrv.Items.Add(it);
-            UpdateSrvRow(i);
-        }
-        lvSrv.EndUpdate();
-        suppressListCheck = false;
-
-        for (int i = 0; i < lvSrv.Items.Count; i++)
-        {
-            if (string.Equals(Convert.ToString(lvSrv.Items[i].Tag), selAddr, StringComparison.OrdinalIgnoreCase))
-            {
-                lvSrv.Items[i].Selected = true;
-                lvSrv.Items[i].Focused = true;
-                break;
-            }
-        }
-        SyncActiveTargets();
-        UpdateJoinHint();
+    string JoinStopHint()
+    {
+        return hotkeysOff ? "请在挤服助手中点击停止" : "按 " + KeyName(2) + " 停止";
     }
 
     void UpdateJoinHint()
     {
         if (lblJoinHint == null) return;
-        string a = SelectedAddr();
+        string a = JoinModeIdx == 1 ? SingleJoinTarget() : SelectedAddr();
         string selTxt = (a.Length == 0) ? "（未选中）" : a;
         int ix = SelectedFavIndex();
         if (ix >= 0 && ix < favCount.Length && favCount[ix] >= 0)
@@ -970,53 +559,56 @@ public partial class MainForm
         if (a.Length > 0 && srvRoundMap.TryGetValue(a, out selRound) && selRound != null)
         {
             int rk;
-            string rs = FormatRoundCell(selRound, System.Diagnostics.Stopwatch.GetTimestamp(), out rk);
+            string rs = ServerStatusService.FormatRoundCell(selRound, System.Diagnostics.Stopwatch.GetTimestamp(), out rk);
             if (!string.IsNullOrEmpty(rs) && rs != "—")
                 selTxt += "　回合：" + rs;
         }
         int nchk = 0;
-        if (lvSrv != null) for (int i = 0; i < lvSrv.Items.Count; i++) if (lvSrv.Items[i].Checked) nchk++;
+        foreach (var row in serverRows) if (row.Checked) nchk++;
         int total = (lvSrv == null) ? 0 : lvSrv.Items.Count;
         string mode;
         int m = JoinModeIdx;
+        if (btnAuto != null) btnAuto.Enabled = joinSession.Active || joinSession.Typing || m == 0 || (m == 1 ? a.Length > 0 : nchk > 0);
+        if (btnEditFav != null) btnEditFav.Enabled = ix >= 0;
+        if (btnDelFav != null) btnDelFav.Enabled = ix >= 0;
+        int hidden = 0;
+        foreach (var row in serverRows) if (row.Checked && row.ListView == null) hidden++;
+        if (lblListHint != null && m != 0)
+        {
+            string summary = m == 1 ? "单击选择目标，或输入地址" : "已勾选 " + nchk + " 台" + (hidden > 0 ? "（含隐藏 " + hidden + " 台）" : "");
+            lblListHint.Text = serverRows.Count == 0 ? "暂无服务器。点击「同步列表」或「＋ 添加」。" :
+                (total == 0 ? "无匹配 · " : "显示 " + total + " / " + serverRows.Count + "  ·  ") + summary
+                + (lastServerRefresh == "" ? "" : "  ·  更新于 " + lastServerRefresh);
+        }
         if (m == 3)
         {
-            string vipTxt = (slotHasVip == 1) ? "有 VIP（剩 ≥1 空位即进）" : "无 VIP（避开 8 预留位，需 >8 空位）";
-            string pollTxt = (SlotPollMsFromIndex(slotPollIdx) / 1000) + " 秒查一次";
-            string afterTxt = (slotAfterMode == 1) ? "失败后 35 秒重试" : "触发后停止";
-            if (autoOn && slotWatchOn)
+            string vipTxt = (slotHasVip == 1) ? "至少 1 个空位" : "至少 9 个空位（含 8 个预留位）";
+            int pollMs = JoinSession.SlotPollMsFromIndex(slotPollIdx);
+            string pollTxt = (pollMs < 1000 ? (pollMs / 1000.0).ToString("0.#") : (pollMs / 1000).ToString()) + " 秒查一次";
+            string afterTxt = (slotAfterMode == 1) ? "连接失败后重试" : "发出连接请求后停止监测";
+            joinSummary.Text = (slotHasVip == 1 ? "有 VIP" : "无 VIP") + " · " + pollTxt.Replace("查一次", "") + " · " + (slotAfterMode == 1 ? "失败重试" : "仅一次");
+            if (joinSession.Active && joinSession.Watching)
             {
-                long secElapsed = Math.Max(0, (long)((System.Diagnostics.Stopwatch.GetTimestamp() - slotWatchStartedTicks) / (double)System.Diagnostics.Stopwatch.Frequency));
+                long secElapsed = Math.Max(0, (long)((System.Diagnostics.Stopwatch.GetTimestamp() - joinSession.StartedTicks) / (double)System.Diagnostics.Stopwatch.Frequency));
                 TimeSpan ts = TimeSpan.FromSeconds(secElapsed);
                 string durStr = string.Format("{0:00}:{1:00}:{2:00}", (int)ts.TotalHours, ts.Minutes, ts.Seconds);
-                int tCount = (targets == null) ? 0 : targets.Count;
-                int remCd = SlotWatchCooldownRemainSec();
+                int tCount = (joinSession.Targets == null) ? 0 : joinSession.Targets.Count;
+                int remCd = joinSession.SlotWatchCooldownRemainSec();
                 string stTxt = (remCd > 0)
-                    ? ("冷却保护 " + remCd + "s · " + slotWatchLastEvent)
-                    : (string.IsNullOrEmpty(slotWatchLastEvent) ? "后台等空位中…" : slotWatchLastEvent);
+                    ? ("冷却保护 " + remCd + "s · " + joinSession.LastEvent)
+                    : (string.IsNullOrEmpty(joinSession.LastEvent) ? "正在等待空位…" : joinSession.LastEvent);
                 lblJoinHint.Text = string.Format(
-                    "自动进服中 {0} · 监听 {1} 服 · 第 {2} 轮（正常 {3} / 超时 {4}）\r\n状态：{5}　｜　{6} · {7}",
-                    durStr, tCount, slotWatchRounds, slotWatchOkCount, slotWatchFailCount,
-                    stTxt, vipTxt, afterTxt);
+                    "{0} · {1}\r\n已等待 {2} · 监测 {3} 台服务器 · 第 {4} 轮 · 查询成功 {5} 次 / 失败 {6} 次",
+                    stTxt, JoinStopHint(), durStr, tCount, joinSession.Rounds, joinSession.OkCount, joinSession.FailCount);
                 return;
             }
-            lblJoinHint.Text = string.Format(
-                "已勾选 {0} / {1} 个服　｜　{2} · 每 {3} · {4}\r\n满员期间只在后台查人数、不发连接请求，不会触发 30 秒冷却；空位达标后走 Steam 后台直连",
-                nchk, total, vipTxt, pollTxt, afterTxt);
-            if (lblListHint != null && total == 0)
-                lblListHint.Text = "列表为空：请在下方填写 IP:端口 后点击“★ 加入收藏”，或复制地址后点击“粘贴加服”";
+            lblJoinHint.Text = (nchk == 0 ? "先勾选至少一台服务器，再开始自动进服。" : "将通过 Steam 连接最先满足条件的服务器。")
+                + "\r\n连接条件：" + vipTxt + " · 每 " + pollTxt + " · " + afterTxt;
             return;
         }
-        if (m == 0) mode = "古法挤服 · 连按回车：在游戏内点“连接”保持满员弹窗，切回游戏按 " + KeyName(2) + " 自动回车重连";
-        else if (m == 2) mode = "古法挤服 · 多服轮询：在游戏内按 ~ 开控制台再按 " + KeyName(2) + "，按顺序向勾选服发 connect";
-        else mode = "古法挤服 · 单一 IP：在游戏内按 ~ 开控制台再按 " + KeyName(2) + "，连续向选中服发 connect";
-        int nsel = (lvSrv == null) ? 0 : lvSrv.SelectedItems.Count;
-        string multi = (nsel > 1) ? ("（已选 " + nsel + " 行，单一 IP 将使用当前焦点行）") : "";
-        lblJoinHint.Text = string.Format(
-            "选中目标：{0}{1}　｜　多服已勾 {2} / {3} 个\r\n{4}",
-            selTxt, multi, nchk, total, mode);
-        if (lblListHint != null && total == 0 && m != 0)
-            lblListHint.Text = "列表为空：请在下方填写 IP:端口 后点击“★ 加入收藏”，或复制地址后点击“粘贴加服”";
+        if (m == 0) mode = "此模式只模拟回车键，不使用服务器列表。";
+        else mode = "在游戏中按 ~ 打开控制台，再按 " + KeyName(2) + (m == 2 ? " 依次连接勾选的服务器。" : " 重试连接目标服务器。");
+        lblJoinHint.Text = m == 0 ? mode : (m == 1 ? "进服目标：" + selTxt : "轮询目标：已勾选 " + nchk + " 台服务器") + "\r\n" + mode;
     }
 
     void SetAllChecks(bool on)
@@ -1024,9 +616,11 @@ public partial class MainForm
         if (lvSrv == null) return;
         suppressListCheck = true;
         lvSrv.BeginUpdate();
-        for (int i = 0; i < lvSrv.Items.Count; i++) lvSrv.Items[i].Checked = on;
+        foreach (var row in serverRows) if (!on || row.ListView == lvSrv) row.Checked = on;
         lvSrv.EndUpdate();
         suppressListCheck = false;
+        CaptureChkPref();
+        FilterServers();
         SyncActiveTargets();
         UpdateJoinHint();
         RefreshUi(false);
@@ -1056,9 +650,9 @@ public partial class MainForm
         favPending = favList.Length;
         favDirty = false;
         if (btnRefreshFav != null) { btnRefreshFav.Enabled = false; btnRefreshFav.Text = "刷新中…"; }
-        for (int i = 0; i < favList.Length && i < lvSrv.Items.Count; i++)
+        for (int i = 0; i < favList.Length && i < serverRows.Count; i++)
         {
-            favCount[i] = -3;
+            if (favCount[i] < 0) favCount[i] = -3;
             UpdateSrvRow(i);
         }
         UpdateJoinHint();
@@ -1066,7 +660,7 @@ public partial class MainForm
         for (int i = 0; i < favList.Length; i++)
         {
             int fi = i;
-            string addrQ = AddrOf(favList[i]);
+            string addrQ = ServerListService.AddrOf(favList[i]);
             int colon = addrQ.LastIndexOf(':');
             int pn2;
             if (colon <= 0 || !int.TryParse(addrQ.Substring(colon + 1), out pn2))
@@ -1080,7 +674,7 @@ public partial class MainForm
                 string nm2 = "", mp2 = "";
                 int p3 = 0, m3 = 0, png2 = -1;
                 bool ok2 = false;
-                try { ok2 = A2SQuery(host2, pn2, 1400, out nm2, out mp2, out png2, out p3, out m3); }
+                try { ok2 = ServerQueryService.A2SQuery(host2, pn2, 1400, out nm2, out mp2, out png2, out p3, out m3); }
                 catch { ok2 = false; }
                 int pv = ok2 ? p3 : 0, mv = ok2 ? m3 : 0, pgv = ok2 ? png2 : -1;
                 bool okv = ok2;
@@ -1119,7 +713,7 @@ public partial class MainForm
         }
         int i = retryList[retryPos++];
         if (i < 0 || i >= favList.Length || i >= favCount.Length) return;
-        string addrQ = AddrOf(favList[i]);
+        string addrQ = ServerListService.AddrOf(favList[i]);
         int colon = addrQ.LastIndexOf(':');
         int pn2;
         if (colon <= 0 || !int.TryParse(addrQ.Substring(colon + 1), out pn2)) return;
@@ -1131,7 +725,7 @@ public partial class MainForm
             string nm2 = "", mp2 = "";
             int p3 = 0, m3 = 0, png2 = -1;
             bool ok2 = false;
-            try { ok2 = A2SQuery(host2, pn2, 2500, out nm2, out mp2, out png2, out p3, out m3); }
+            try { ok2 = ServerQueryService.A2SQuery(host2, pn2, 2500, out nm2, out mp2, out png2, out p3, out m3); }
             catch { ok2 = false; }
             if (!ok2) return;                       // 还失败就保留「超时/失败」
             int pv = p3, mv = m3, pgv = png2;
@@ -1147,6 +741,7 @@ public partial class MainForm
                 if (!string.IsNullOrEmpty(nmv) && fi < favName.Length) favName[fi] = nmv;
                 if (CacheSrvName(fi, nmv)) SaveFavs();
                 UpdateSrvRow(fi);
+                FilterServers();
                 UpdateJoinHint();
                 Native.Log("startup retry ok: " + addrQ + " " + pv + "/" + mv);
             });
@@ -1157,7 +752,7 @@ public partial class MainForm
     {
         if (i < 0 || i >= favList.Length || i >= favCount.Length) return;
         int myVer = favVersion;
-        string addrQ = AddrOf(favList[i]);
+        string addrQ = ServerListService.AddrOf(favList[i]);
         int colon = addrQ.LastIndexOf(':');
         int pn2;
         if (colon <= 0 || !int.TryParse(addrQ.Substring(colon + 1), out pn2))
@@ -1168,7 +763,7 @@ public partial class MainForm
         }
         string host2 = addrQ.Substring(0, colon).Trim();
         int fi = i;
-        favCount[fi] = -3;
+        if (favCount[fi] < 0) favCount[fi] = -3;
         UpdateSrvRow(fi);
 
         Task.Run(delegate
@@ -1176,14 +771,14 @@ public partial class MainForm
             string nm2 = "", mp2 = "";
             int p3 = 0, m3 = 0, png2 = -1;
             bool ok2 = false;
-            try { ok2 = A2SQuery(host2, pn2, 850, out nm2, out mp2, out png2, out p3, out m3); }
+            try { ok2 = ServerQueryService.A2SQuery(host2, pn2, 850, out nm2, out mp2, out png2, out p3, out m3); }
             catch { ok2 = false; }
             int pv = ok2 ? p3 : 0, mv = ok2 ? m3 : 0, pgv = ok2 ? png2 : -1;
             bool okv = ok2;
             SafeBeginInvoke(delegate
             {
                 if (myVer != favVersion || fi >= favCount.Length || fi >= favList.Length) return;
-                if (!string.Equals(AddrOf(favList[fi]), addrQ, StringComparison.OrdinalIgnoreCase)) return;
+                if (!string.Equals(ServerListService.AddrOf(favList[fi]), addrQ, StringComparison.OrdinalIgnoreCase)) return;
                 favCount[fi] = okv ? pv : -1;
                 favMax[fi] = okv ? mv : 0;
                 if (fi < favMap.Length) favMap[fi] = okv ? mp2 : "";
@@ -1191,7 +786,7 @@ public partial class MainForm
                 if (okv && fi < favName.Length && !string.IsNullOrEmpty(nm2)) favName[fi] = nm2;
                 if (okv && CacheSrvName(fi, nm2)) SaveFavs();
                 UpdateSrvRow(fi);
-                if (fi == SelectedFavIndex()) UpdateJoinHint();
+                FilterServers();
             });
         });
     }
@@ -1199,7 +794,7 @@ public partial class MainForm
     bool CacheSrvName(int i, string name)
     {
         if (i < 0 || i >= favList.Length) return false;
-        name = (name == null) ? "" : CleanCtrl(name.Replace('|', ' ').Trim(), true);
+        name = (name == null) ? "" : TextFile.CleanCtrl(name.Replace('|', ' ').Trim(), true);
         if (name.Length == 0) return false;
         string[] parts = favList[i].Split('|');
         string cur = (parts.Length > 2) ? parts[2].Trim() : "";
@@ -1214,7 +809,7 @@ public partial class MainForm
     {
         if (ver != favVersion) return;
         if (fi >= 0 && fi < favCount.Length && fi < favList.Length
-            && string.Equals(AddrOf(favList[fi]), expectedAddr, StringComparison.OrdinalIgnoreCase))
+            && string.Equals(ServerListService.AddrOf(favList[fi]), expectedAddr, StringComparison.OrdinalIgnoreCase))
         {
             favCount[fi] = ok ? players : -1;
             favMax[fi] = ok ? maxP : 0;
@@ -1244,6 +839,8 @@ public partial class MainForm
                     if (favMax[k] > 0 && favCount[k] < favMax[k]) openSlots++;
                 }
             }
+            if (okTotal > 0) lastServerRefresh = DateTime.Now.ToString("HH:mm:ss");
+            FilterServers();
             if (okTotal > 0)
                 toast.ShowText("刷新完成：" + openSlots + " 个服有空位（共响应 " + okTotal + "/" + favCount.Length + "）");
             UpdateJoinHint();
@@ -1251,24 +848,29 @@ public partial class MainForm
         }
     }
 
-    void AddFavEntry(string addr, string aliasInput, string srvRealName)
+    readonly HashSet<string> ignoredOnlineServers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    bool AddFavEntry(string addr, string aliasInput, string srvRealName, bool selectNew)
     {
         addr = (addr == null) ? "" : addr.Trim();
-        if (addr.Length == 0) return;
+        if (addr.Length == 0) return false;
         for (int i = 0; i < favList.Length; i++)
-            if (string.Equals(AddrOf(favList[i]), addr, StringComparison.OrdinalIgnoreCase)) return;
+            if (string.Equals(ServerListService.AddrOf(favList[i]), addr, StringComparison.OrdinalIgnoreCase)) return false;
 
-        string alias = (aliasInput == null) ? "" : CleanCtrl(aliasInput.Replace('|', ' ').Trim(), true);
-        string real = (srvRealName == null) ? "" : CleanCtrl(srvRealName.Replace('|', ' ').Trim(), true);
+        string alias = (aliasInput == null) ? "" : TextFile.CleanCtrl(aliasInput.Replace('|', ' ').Trim(), true);
+        string real = (srvRealName == null) ? "" : TextFile.CleanCtrl(srvRealName.Replace('|', ' ').Trim(), true);
         var nf = new string[favList.Length + 1];
         Array.Copy(favList, nf, favList.Length);
         nf[nf.Length - 1] = addr + "|" + alias + "|" + real;
+        var previous = favList;
         favList = nf;
-        SaveFavs();
-        FillSrvList(addr);
+        if (!SaveFavs()) { favList = previous; toast.ShowText("无法保存收藏，请检查目录权限"); return false; }
+        FillSrvList(selectNew ? addr : null);
+        if (ignoredOnlineServers.Remove(addr)) SaveSettings();
         Native.Log("fav add: " + addr + " alias=" + alias + " real=" + real);
         toast.ShowText("已加入收藏：" + (alias.Length > 0 ? alias : (real.Length > 0 ? real : addr)));
-        QueryFavOne(SelectedFavIndex());
+        QueryFavOne(favList.Length - 1);
+        return true;
     }
 
     void PasteAndAddFav()
@@ -1286,7 +888,7 @@ public partial class MainForm
             string candidate = m.Success ? m.Groups[1].Value : clip;
             string host;
             int port;
-            if (!ParseHostPort(candidate, out host, out port))
+            if (!ServerListService.ParseHostPort(candidate, out host, out port))
             {
                 toast.ShowText("剪贴板里没找到有效的 IP:端口");
                 return;
@@ -1306,14 +908,14 @@ public partial class MainForm
         string alias = (txtNewAlias == null) ? "" : txtNewAlias.Text.Trim();
         string host;
         int port;
-        if (!ParseHostPort(ip, out host, out port))
+        if (!ServerListService.ParseHostPort(ip, out host, out port))
         {
             toast.ShowText("格式写成 IP:端口，例如 127.0.0.1:27015");
             return;
         }
         string addr = host + ":" + port;
         for (int i = 0; i < favList.Length; i++)
-            if (string.Equals(AddrOf(favList[i]), addr, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(ServerListService.AddrOf(favList[i]), addr, StringComparison.OrdinalIgnoreCase))
             {
                 toast.ShowText("这个地址已经在列表里了");
                 return;
@@ -1323,6 +925,7 @@ public partial class MainForm
         string h = host;
         int p = port;
         string al = alias;
+        string previousSelection = SelectedAddr();
         Task.Run(delegate
         {
             string nm = null;
@@ -1330,14 +933,16 @@ public partial class MainForm
             {
                 string n0;
                 int pc, mc;
-                if (A2SQuery(h, p, 900, out n0, out pc, out mc)) nm = n0;
+                if (ServerQueryService.A2SQuery(h, p, 900, out n0, out pc, out mc)) nm = n0;
             }
             catch { }
             SafeBeginInvoke(delegate
             {
-                AddFavEntry(h + ":" + p, al, nm);
-                if (txtNewIp != null) txtNewIp.Text = "";
-                if (txtNewAlias != null) txtNewAlias.Text = "";
+                bool sameDraft = txtNewIp.Text.Trim() == ip && txtNewAlias.Text.Trim() == al;
+                bool selectNew = sameDraft && !joinSession.Active && previousSelection == SelectedAddr();
+                if (!AddFavEntry(h + ":" + p, al, nm, selectNew) || !sameDraft || joinSession.Active) return;
+                txtNewIp.Clear();
+                txtNewAlias.Clear();
             });
         });
     }
@@ -1351,48 +956,29 @@ public partial class MainForm
             toast.ShowText("先在列表里选中要删除的服务器");
             return;
         }
-        string what = (idxs.Count == 1) ? AddrOf(favList[idxs[0]]) : (idxs.Count + " 个服务器");
-        if (MessageBox.Show(this, "从收藏里删除 " + what + " ？\r\n\r\n（只删本地列表，不影响服务器）",
+        string what = (idxs.Count == 1) ? ServerListService.AddrOf(favList[idxs[0]]) : (idxs.Count + " 个服务器");
+        if (MessageBox.Show(this, "从收藏里删除 " + what + "？\r\n\r\n自动同步将跳过已删除的地址。需要恢复时点「同步列表」。",
                 "RX 工具箱", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
             return;
 
         var keep = new List<string>();
         for (int i = 0; i < favList.Length; i++)
             if (!idxs.Contains(i)) keep.Add(favList[i]);
+        var previous = favList;
         favList = keep.ToArray();
-        SaveFavs();
+        if (!SaveFavs()) { favList = previous; toast.ShowText("无法保存更改，已保留收藏"); return; }
+        foreach (int idx in idxs)
+        {
+            string deleted = ServerListService.AddrOf(previous[idx]);
+            ignoredOnlineServers.Add(deleted);
+            serverStars.Remove(deleted);
+            chkPref.Remove(deleted);
+        }
         FillSrvList();
+        SaveSettings();
         SyncActiveTargets();
         Native.Log("fav del " + idxs.Count + " rows");
         toast.ShowText("已删除 " + what);
-    }
-
-    internal static bool ParseHostPort(string raw, out string host, out int port)
-    {
-        host = "";
-        port = 0;
-        if (raw == null) return false;
-        string ip = raw.Trim();
-        if (ip.StartsWith("steam://connect/", StringComparison.OrdinalIgnoreCase))
-            ip = ip.Substring(16).Trim();
-        if (ip.StartsWith("connect ", StringComparison.OrdinalIgnoreCase))
-            ip = ip.Substring(8).Trim();
-        ip = ip.TrimEnd('/');
-        int c = ip.LastIndexOf(':');
-        string h = (c > 0) ? ip.Substring(0, c).Trim() : ip;
-        string pt = (c > 0) ? ip.Substring(c + 1).Trim() : "27015";
-        int pv;
-        if (h.Length == 0 || h.Length > 253 || !int.TryParse(pt, out pv) || pv <= 0 || pv > 65535) return false;
-        for (int i = 0; i < h.Length; i++)
-        {
-            char ch = h[i];
-            bool okCh = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z')
-                     || (ch >= 'A' && ch <= 'Z') || ch == '.' || ch == '-';
-            if (!okCh) return false;
-        }
-        host = h;
-        port = pv;
-        return true;
     }
 
     void EditSelectedFav()
@@ -1476,14 +1062,14 @@ public partial class MainForm
             tAlias.Focus();
 
             dr = f.ShowDialog(this);
-            alias = CleanCtrl(tAlias.Text.Replace('|', ' ').Trim(), true);
+            alias = TextFile.CleanCtrl(tAlias.Text.Replace('|', ' ').Trim(), true);
             rawIp = tIp.Text.Trim();
         }
         if (dr != DialogResult.OK) return;
 
         string newHost;
         int newPort;
-        if (!ParseHostPort(rawIp, out newHost, out newPort))
+        if (!ServerListService.ParseHostPort(rawIp, out newHost, out newPort))
         {
             toast.ShowText("IP 格式不对：写成 IP:端口，例如 1.2.3.4:27015");
             return;
@@ -1496,7 +1082,7 @@ public partial class MainForm
             for (int i = 0; i < favList.Length; i++)
             {
                 if (i == ix) continue;
-                if (string.Equals(AddrOf(favList[i]), newAddr, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(ServerListService.AddrOf(favList[i]), newAddr, StringComparison.OrdinalIgnoreCase))
                 {
                     toast.ShowText("列表里已经有 " + newAddr + " 了");
                     return;
@@ -1504,9 +1090,18 @@ public partial class MainForm
             }
         }
 
+        string previous = favList[ix];
         favList[ix] = newAddr + "|" + alias + "|" + (addrChanged ? "" : oldName);
-        SaveFavs();
+        if (!SaveFavs()) { favList[ix] = previous; toast.ShowText("无法保存更改，已保留原地址"); return; }
+        if (addrChanged && serverStars.Remove(oldAddr)) serverStars.Add(newAddr);
+        if (addrChanged) chkPref.Remove(oldAddr);
         FillSrvList(newAddr);
+        if (addrChanged)
+        {
+            ignoredOnlineServers.Add(oldAddr);
+            ignoredOnlineServers.Remove(newAddr);
+            SaveSettings();
+        }
         SyncActiveTargets();
         Native.Log("fav edit: " + oldAddr + " -> " + favList[ix]);
         if (!addrChanged)
@@ -1516,7 +1111,7 @@ public partial class MainForm
         }
         toast.ShowText("已改到 " + newAddr + "，正在重新探测");
         for (int i = 0; i < favList.Length; i++)
-            if (string.Equals(AddrOf(favList[i]), newAddr, StringComparison.OrdinalIgnoreCase)) { QueryFavOne(i); break; }
+            if (string.Equals(ServerListService.AddrOf(favList[i]), newAddr, StringComparison.OrdinalIgnoreCase)) { QueryFavOne(i); break; }
     }
 
     void SetChecksOnSelection(bool on)
@@ -1530,8 +1125,10 @@ public partial class MainForm
         }
         suppressListCheck = true;
         for (int k = 0; k < idxs.Count; k++)
-            if (idxs[k] < lvSrv.Items.Count) lvSrv.Items[idxs[k]].Checked = on;
+            if (idxs[k] >= 0 && idxs[k] < serverRows.Count) serverRows[idxs[k]].Checked = on;
         suppressListCheck = false;
+        CaptureChkPref();
+        FilterServers();
         SyncActiveTargets();
         UpdateJoinHint();
         RefreshUi(false);
@@ -1549,92 +1146,9 @@ public partial class MainForm
         toast.ShowText("正在刷新 " + idxs.Count + " 个服务器的人数…");
     }
 
-    internal static List<string[]> ParseRemoteServersText(string raw)
-    {
-        var list = new List<string[]>();
-        if (string.IsNullOrEmpty(raw)) return list;
-        string text = raw.Trim().TrimStart('\uFEFF');
-        if (text.Length == 0) return list;
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        Action<string, string> addPair = delegate(string rawAddr, string rawAlias)
-        {
-            string addr = (rawAddr ?? "").Trim();
-            string alias = (rawAlias ?? "").Replace("|", " ").Replace("\r", "").Replace("\n", "").Replace("\t", " ").Trim();
-            if (addr.Length == 0 || addr.IndexOfAny(new char[] { ' ', '\t', '\r', '\n', '/', '|' }) >= 0) return;
-            int colon = addr.LastIndexOf(':');
-            if (colon <= 0 || colon >= addr.Length - 1) return;
-            string host = addr.Substring(0, colon).Trim();
-            if (host.Length == 0) return;
-            int port;
-            if (!int.TryParse(addr.Substring(colon + 1), out port) || port < 1 || port > 65535) return;
-            if (!seen.Add(addr)) return;
-            list.Add(new string[] { addr, alias });
-        };
-
-        if (text.StartsWith("[", StringComparison.Ordinal) || text.StartsWith("{", StringComparison.Ordinal))
-        {
-            MatchCollection ms = Regex.Matches(text, @"\{[^{}]*\}");
-            for (int i = 0; i < ms.Count; i++)
-            {
-                string obj = ms[i].Value;
-                addPair(JsonField(obj, "addr"), JsonField(obj, "alias"));
-            }
-            return list;
-        }
-
-        string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < lines.Length; i++)
-        {
-            string ln = lines[i].Trim();
-            if (ln.Length == 0 || ln.StartsWith("#", StringComparison.Ordinal)) continue;
-            int bar = ln.IndexOf('|');
-            if (bar >= 0) addPair(ln.Substring(0, bar), ln.Substring(bar + 1));
-            else addPair(ln, "");
-        }
-        return list;
-    }
-
-    internal static string[] MergeOnlineServers(string[] existing, List<string[]> incoming, out int addedCount)
-    {
-        addedCount = 0;
-        var merged = new List<string>();
-        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (existing != null)
-        {
-            for (int i = 0; i < existing.Length; i++)
-            {
-                string raw = (existing[i] ?? "").Trim();
-                if (raw.Length == 0) continue;
-                merged.Add(raw);
-                string a = AddrOf(raw);
-                if (a.Length > 0) known.Add(a);
-            }
-        }
-        if (incoming != null)
-        {
-            for (int i = 0; i < incoming.Count; i++)
-            {
-                string[] item = incoming[i];
-                if (item == null || item.Length == 0 || string.IsNullOrEmpty(item[0])) continue;
-                string addr = item[0].Trim();
-                if (!known.Add(addr)) continue;
-                string alias = (item.Length > 1 && !string.IsNullOrEmpty(item[1]))
-                    ? item[1].Replace("|", " ").Trim() : "";
-                merged.Add(alias.Length > 0 ? (addr + "|" + alias) : addr);
-                addedCount++;
-            }
-        }
-        return merged.ToArray();
-    }
-
     void TriggerManualServerSync()
     {
-        if (!string.IsNullOrEmpty(updLatestServersUrl))
-        {
-            SyncOnlineServersAsync(updLatestServersUrl, updLatestServersSha, true);
-            return;
-        }
+        // 手动同步总是取最新清单，避免拿旧哈希验证新名单。
         if (string.IsNullOrEmpty(updateUrl) || !IsAllowedUpdateUrl(updateUrl))
         {
             if (toast != null) toast.ShowText("未配置线上更新地址");
@@ -1681,21 +1195,18 @@ public partial class MainForm
                     if (string.IsNullOrEmpty(updUrl) || !IsAllowedUpdateUrl(updUrl))
                         throw new Exception("未配置线上更新地址");
                     string verJson = HttpGetText(updUrl, 10000);
-                    url = JsonField(verJson, "serversUrl");
-                    sha = JsonField(verJson, "serversSha256");
+                    url = MiniJson.JsonField(verJson, "serversUrl");
+                    sha = MiniJson.JsonField(verJson, "serversSha256");
                     if (string.IsNullOrEmpty(url)) emptyRemote = true;
                 }
                 if (!emptyRemote)
                 {
                     if (!IsAllowedUpdateUrl(url))
                         throw new Exception("线上服务器地址不符合 HTTPS 安全策略");
-                    byte[] rawBytes = HttpGetBytesWithFallback(url, 10000, "RXToolbox/" + APP_VERSION_NUM, 256 * 1024);
-                    if (!string.IsNullOrEmpty(sha))
-                    {
-                        if (sha.Length != 64 || !string.Equals(Sha256Bytes(rawBytes), sha, StringComparison.OrdinalIgnoreCase))
-                            throw new Exception("服务器列表校验不一致");
-                    }
-                    parsed = ParseRemoteServersText(Encoding.UTF8.GetString(rawBytes));
+                    byte[] rawBytes = HttpGetBytesWithFallback(url, 10000, "RXToolbox/" + AppInfo.APP_VERSION_NUM, 256 * 1024);
+                    if (!string.Equals(Sha256Bytes(rawBytes), sha, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("服务器列表校验不一致");
+                    parsed = ServerListService.ParseRemoteServersText(Encoding.UTF8.GetString(rawBytes));
                 }
             }
             catch (Exception ex)
@@ -1716,17 +1227,7 @@ public partial class MainForm
                 if (btnSyncSrv != null)
                 {
                     btnSyncSrv.Enabled = true;
-                    btnSyncSrv.Text = "同步线上";
-                }
-                if (!string.IsNullOrEmpty(url))
-                {
-                    updLatestServersUrl = url;
-                    updLatestServersSha = sha ?? "";
-                }
-                else if (emptyRemote)
-                {
-                    updLatestServersUrl = "";
-                    updLatestServersSha = "";
+                    btnSyncSrv.Text = "同步列表";
                 }
                 if (errMsg != null)
                 {
@@ -1739,13 +1240,18 @@ public partial class MainForm
                     return;
                 }
 
+                int skipped = parsed.FindAll(delegate(string[] s) { return ignoredOnlineServers.Contains(s[0]); }).Count;
+                bool recover = manual && skipped > 0 && MessageBox.Show(this,
+                    "线上名单里有 " + skipped + " 个你曾删除的地址。恢复到收藏吗？\r\n选“否”只同步其他服务器。",
+                    "同步列表", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
                 int added;
-                string[] next = MergeOnlineServers(favList, parsed, out added);
+                string[] next = ServerListService.MergeOnlineServers(favList, parsed, out added, recover ? null : ignoredOnlineServers);
                 if (added > 0)
                 {
                     string keepSel = SelectedAddr();
+                    var previous = favList;
                     favList = next;
-                    SaveFavs();
+                    if (!SaveFavs()) { favList = previous; toast.ShowText("同步未保存，请检查目录权限"); return; }
                     FillSrvList(keepSel);
                     RefreshAllFavs();
                     UpdateHeaderBar();
@@ -1759,7 +1265,12 @@ public partial class MainForm
                 }
                 else if (manual && toast != null)
                 {
-                    toast.ShowText("线上列表中的服务器均已在收藏中（共 " + favList.Length + " 个）");
+                    toast.ShowText(skipped > 0 && !recover ? "没有新增服务器，已跳过 " + skipped + " 个删除过的地址" : "服务器列表已是最新");
+                }
+                if (recover)
+                {
+                    foreach (string[] item in parsed) ignoredOnlineServers.Remove(item[0]);
+                    SaveSettings();
                 }
             });
         });

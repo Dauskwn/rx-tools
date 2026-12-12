@@ -20,6 +20,11 @@ public partial class MainForm
 {
     void HandleHotkey(int id)
     {
+        if ((id == 1 || id == 3) && overlay.CustomImage != null)
+        {
+            toast.ShowText("图片准星不支持换色或切换样式，请先切回内置准星");
+            return;
+        }
         switch (id)
         {
             case 1:
@@ -63,11 +68,21 @@ public partial class MainForm
             case 8:
                 PauseOrResumeCountdown();
                 break;
+            case HK_OFFSET_DOWN:
+            case HK_OFFSET_UP:
+                if (!timerAutoSync || suppressTimerCtrl || nTimerAutoOffset == null) return;
+                int before = timerAutoOffsetSec;
+                nTimerAutoOffset.Value = Math.Max(nTimerAutoOffset.Minimum, Math.Min(nTimerAutoOffset.Maximum,
+                    before + (id == HK_OFFSET_UP ? 1 : -1)));
+                toast.ShowText("自动倒计时校准：" + timerAutoOffsetSec.ToString("+0;-0;0") + " 秒"
+                    + (before == timerAutoOffsetSec ? (id == HK_OFFSET_UP ? "（已达上限）" : "（已达下限）") : ""));
+                break;
         }
     }
 
     static string ForegroundTitle()
     {
+        if (Environment.GetEnvironmentVariable("RX_LOG_WINDOW_TITLE") != "1") return "(hidden)";
         try
         {
             IntPtr h = Native.GetForegroundWindow();
@@ -87,6 +102,8 @@ public partial class MainForm
     {
         switch (vk)
         {
+            case (int)Keys.PageUp: return "Page Up";
+            case (int)Keys.PageDown: return "Page Down";
             case 0x30: return "0"; case 0x31: return "1"; case 0x32: return "2";
             case 0x33: return "3"; case 0x34: return "4"; case 0x35: return "5";
             case 0x36: return "6"; case 0x37: return "7"; case 0x38: return "8";
@@ -132,15 +149,38 @@ public partial class MainForm
     }
 
     // ================= 关闭热键（F5/F6… 交还给系统） =================
-    const int HK_TOGGLE_ID = 10;
+    const int HK_OFFSET_DOWN = HK_COUNT - 1, HK_OFFSET_UP = HK_COUNT;
+    const int HK_TOGGLE_ID = HK_COUNT + 1;
+    // 校准键不注册为全局热键，避免浏览器、表格等程序失去翻页功能。
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (timerAutoSync && activeNavKey == "timer" && !hotkeysOff && !capturingKey
+            && cmbTimerAutoSrv != null && !cmbTimerAutoSrv.DroppedDown)
+        {
+            int mods = ((keyData & Keys.Alt) != 0 ? 1 : 0) | ((keyData & Keys.Control) != 0 ? 2 : 0)
+                | ((keyData & Keys.Shift) != 0 ? 4 : 0);
+            for (int id = HK_OFFSET_DOWN; id <= HK_OFFSET_UP; id++)
+            {
+                if ((int)(keyData & Keys.KeyCode) != hkVk[id - 1] || mods != hkMod[id - 1]) continue;
+                if ((msg.LParam.ToInt64() & (1L << 30)) == 0) HandleHotkey(id);
+                return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
     const int HK_TOGGLE_VK = 0x79;   // F10
     const int HK_TOGGLE_MOD = 0x0002; // Ctrl
+
+    static bool IsReservedHotkey(int vk, int mod)
+    {
+        return vk == HK_TOGGLE_VK && (mod & 15) == HK_TOGGLE_MOD;
+    }
 
     string ToggleKeyName() { return "Ctrl+F10"; }
 
     bool HotkeysOk()
     {
-        for (int i = 1; i <= HK_COUNT; i++) if (!hkRegistered[i]) return false;
+        for (int i = 1; i < HK_OFFSET_DOWN; i++) if (!hkRegistered[i]) return false;
         return true;
     }
 
@@ -163,17 +203,19 @@ public partial class MainForm
             ReleaseHotkeys();
         }
         else ApplyHotkeys();
+        if (activeNavKey == "macros") RefreshMacroListUi();
         UpdateHotkeyToggleButton();
+        UpdateJoinHint();
         SaveSettings();
         RefreshUi(true);
-        try { if (toast != null) toast.ShowText(hotkeysOff ? "热键已关闭，" + ToggleKeyName() + " 可恢复" : "热键已恢复"); } catch { }
+        try { if (toast != null) toast.ShowText(hotkeysOff ? "热键已暂停，按 " + ToggleKeyName() + " 恢复" : HotkeysOk() ? "热键已恢复" : "部分热键冲突，请检查热键设置"); } catch { }
     }
 
     void UpdateHotkeyToggleButton()
     {
         SyncSettingsPageUi();
         if (btnHotkeyOff == null) return;
-        btnHotkeyOff.Text = hotkeysOff ? ("开启热键 (" + ToggleKeyName() + ")") : ("关闭热键 (" + ToggleKeyName() + ")");
+        btnHotkeyOff.Text = (hotkeysOff ? "恢复热键 (" : "暂停热键 (") + ToggleKeyName() + ")";
         if (IsDark)
         {
             btnHotkeyOff.FlatStyle = FlatStyle.Flat;
@@ -215,14 +257,15 @@ public partial class MainForm
             hkRegistered[id] = false;
         }
         if (!IsHandleCreated || isClosing) return 0;
-        for (int id = 1; id <= HK_COUNT; id++)
+        for (int id = 1; id < HK_OFFSET_DOWN; id++)
         {
-            try { hkRegistered[id] = Native.RegisterHotKey(Handle, id, (uint)hkMod[id - 1], (uint)hkVk[id - 1]); }
+            uint mods = (uint)hkMod[id - 1];
+            try { hkRegistered[id] = Native.RegisterHotKey(Handle, id, mods, (uint)hkVk[id - 1]); }
             catch { hkRegistered[id] = false; }
             if (!hkRegistered[id]) fail++;
         }
-        var logItems = new string[HK_COUNT];
-        for (int id = 1; id <= HK_COUNT; id++) logItems[id - 1] = KeyName(id) + "=" + hkRegistered[id];
+        var logItems = new string[HK_OFFSET_DOWN - 1];
+        for (int id = 1; id < HK_OFFSET_DOWN; id++) logItems[id - 1] = KeyName(id) + "=" + hkRegistered[id];
         Native.Log("hotkeys: " + string.Join(" ", logItems));
         RegisterToggleHotkey();
         return fail;
@@ -230,6 +273,7 @@ public partial class MainForm
 
     internal void SyncHotkeysAfterEdit()
     {
+        RefreshMacroListUi();
         if (hotkeysOff)
         {
             ReleaseHotkeys();
@@ -241,42 +285,34 @@ public partial class MainForm
         }
     }
 
+    void UpdateCrossHint()
+    {
+        if (lblCrossHint == null || overlay == null) return;
+        lblCrossHint.Text = (overlay.CustomImage == null ? KeyName(1) + " 切换样式 · " + KeyName(3) + " 换色 · "
+            : "图片按原比例缩放，长边以 2 像素为单位调整。") + KeyName(4) + " 开关准星\r\n"
+            + "游戏中看不到准星？请尝试无边框窗口模式。";
+    }
+
     void UpdateHotkeyLabels()
     {
         try
         {
             if (btnAuto != null) UpdateStartButton();
-            if (btnCross != null) btnCross.Text = "准星开关 (" + KeyName(4) + ")";
+            if (btnCross != null) btnCross.Text = (overlay.Visible ? "关闭准星 (" : "开启准星 (") + KeyName(4) + ")";
             if (btnColor != null) btnColor.Text = "换颜色 (" + KeyName(3) + ")";
             UpdateTimerButtonsStyle();
-            if (lblTimerHint != null)
-            {
-                lblTimerHint.Text = "热键：" + KeyName(6) + " 开始/重置 · " + KeyName(8) + " 暂停/继续 · " + KeyName(7)
-                    + " 显隐悬浮窗（右键预设可复制、重命名或删除）";
-            }
+            UpdateTimerHint();
             if (lblTapGuide != null)
             {
                 string hk = KeyName(2);
                 string[] tapGuideLines = new string[] {
-                    "古法挤服 · 连按回车：在游戏内点击“连接”后，工具自动连续按回车。",
-                    "",
-                    "1. 打开游戏：Play → 服务器列表，选中目标服务器并点击“连接”；",
-                    "2. 若弹出“服务器人数已满”提示框，保持开启即可；",
-                    "3. 直接在游戏内按 " + hk + "（全局热键，无需切回工具），",
-                    "   工具会按设定的间隔连续按回车关闭弹框并重新发起连接；",
-                    "4. 顺利进服后按 " + hk + " 停止（开启“进服后自动停”时检测到加载画面会自动停止）。",
-                    "",
-                    "提示：请保持游戏处于前台，工具仅向前台游戏窗口发送按键。",
-                    "注意：由于服务器增加了高频重连 30 秒冷却，更推荐使用上方的“自动进服”。"
+                    "1. 在 GMod 中连接目标服务器，保留“服务器人数已满”提示框。",
+                    "2. 保持游戏在前台，按 " + hk + " 开始连按回车。切出游戏时会暂停发送按键。",
+                    "3. 再按 " + hk + " 停止。启用自动停止后，识别到加载画面也会停止。"
                 };
                 lblTapGuide.Text = string.Join(Environment.NewLine, tapGuideLines);
             }
-            if (lblCrossHint != null)
-            {
-                lblCrossHint.Text = "快捷键："
-                    + KeyName(1) + " 切样式 · " + KeyName(3) + " 换颜色 · " + KeyName(4) + " 开关准星 · " + KeyName(5) + " 退出工具箱\r\n"
-                    + "提示：准星为 32-bit 透明置顶叠加层，建议将游戏设为“无边框窗口化”；预览框左键换色、右键切底色。";
-            }
+            UpdateCrossHint();
             UpdateJoinHint();
             SyncSettingsPageUi();
         }
@@ -411,9 +447,9 @@ public partial class MainForm
                 {
                     var it = new ListViewItem(HKFunc[id - 1]);
                     it.SubItems.Add(KeyName(id));
-                    it.SubItems.Add(hotkeysOff ? "已暂停" : (hkRegistered[id] ? "全局已注册" : "轮询模式"));
+                    it.SubItems.Add(hotkeysOff ? "已暂停" : id >= HK_OFFSET_DOWN ? "仅自动模式" : (hkRegistered[id] ? "全局已注册" : "轮询模式"));
                     it.SubItems.Add(HKTip[id - 1]);
-                    it.ForeColor = (hotkeysOff || !hkRegistered[id])
+                    it.ForeColor = (hotkeysOff || (id < HK_OFFSET_DOWN && !hkRegistered[id]))
                         ? (IsDark ? Color.FromArgb(227, 179, 65) : Color.FromArgb(180, 80, 20))
                         : (IsDark ? Color.FromArgb(230, 237, 243) : Color.FromArgb(30, 41, 59));
                     it.Tag = id;
@@ -440,6 +476,11 @@ public partial class MainForm
                 int id = Convert.ToInt32(lv.SelectedItems[0].Tag);
                 int nvk, nmod;
                 if (!CaptureKey(out nvk, out nmod)) return;
+                if (IsReservedHotkey(nvk, nmod))
+                {
+                    toast.ShowText("Ctrl+F10 是热键总开关，请使用其他组合");
+                    return;
+                }
 
                 for (int other = 1; other <= HK_COUNT; other++)
                 {
@@ -451,6 +492,8 @@ public partial class MainForm
                     }
                 }
 
+                string macro = TriggerConflict(nvk, nmod, keyMacros, -1, new int[0], new int[0]);
+                if (macro.Length > 0) { toast.ShowText("该按键已被" + macro + "占用"); return; }
                 hkVk[id - 1] = nvk;
                 hkMod[id - 1] = nmod;
                 SyncHotkeysAfterEdit();
@@ -474,7 +517,7 @@ public partial class MainForm
             bDef.SetBounds(146, 404, 100, 32);
             bDef.Click += delegate
             {
-                string defMsg = "把 8 个热键都恢复成默认（F5 / F6 / F7 / F8 / Ctrl+F11 / F9 / F10 / Ctrl+F9）？";
+                string defMsg = "将全部 " + HK_COUNT + " 个热键恢复为默认设置？当前自定义组合将被替换。";
                 if (MessageBox.Show(f, defMsg,
                         "RX 工具箱", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
                     return;

@@ -28,7 +28,7 @@ public static class ThemePalette
     // 文字阶梯
     public static Color TextPrimary   { get { return Dark ? Color.FromArgb(234, 240, 247) : Color.FromArgb(15, 23, 42); } }
     public static Color TextSecondary { get { return Dark ? Color.FromArgb(166, 177, 191) : Color.FromArgb(71, 85, 105); } }
-    public static Color TextMuted     { get { return Dark ? Color.FromArgb(118, 130, 145) : Color.FromArgb(124, 138, 156); } }
+    public static Color TextMuted     { get { return Dark ? Color.FromArgb(151, 165, 183) : Color.FromArgb(100, 116, 139); } }
 
     // 品牌与语义色
     public static Color Accent       { get { return Dark ? Color.FromArgb(88, 166, 255) : Color.FromArgb(37, 99, 235); } }

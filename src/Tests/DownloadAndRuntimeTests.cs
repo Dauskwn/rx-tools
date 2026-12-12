@@ -1,0 +1,164 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using WSize = Windows.Foundation.Size;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
+using Windows.Storage.Streams;
+
+public partial class MainForm
+{
+    static void TestDownloadAndRuntime(Action<string, bool, string> chk, string tmpDir)
+    {
+        string src = Path.Combine(tmpDir, "payload.bin");
+        string payload = "RX toolbox data payload " + DateTime.Now.Ticks;
+        File.WriteAllText(src, payload);
+        string goodSha = Sha256File(src);
+        string dest = Path.Combine(tmpDir, "got.bin");
+        string fileUrl = new Uri(src).AbsoluteUri;
+
+        chk("更新下载 + SHA256 校验通过", DownloadAndVerify(fileUrl, goodSha, dest, null, true) && File.Exists(dest), "");
+        chk("更新下载：哈希不对时拒绝", !DownloadAndVerify(fileUrl, new string('0', 64), Path.Combine(tmpDir, "bad.bin"), null, true), "");
+        chk("更新下载：空哈希时拒绝", !DownloadAndVerify(fileUrl, "", Path.Combine(tmpDir, "emptysha.bin"), null, true), "");
+        chk("更新下载：域名白名单、仅 --dev 放行本机回环并拒绝未授权 HTTPS",
+            !IsHttpsUrl("http://rx-tools.pages.dev/a.exe")
+            && IsHttpsUrl("https://rx-tools.pages.dev/a.exe")
+            && IsAllowedUpdateUrl("https://rx-tools.pages.dev/a.exe", false)
+            && IsAllowedUpdateUrl("https://github.com/Dauskwn/rx-tools/releases/download/v1.8.2/a.exe", false)
+            && !IsAllowedUpdateUrl("https://github.com/other/rx-tools/releases/download/v1.8.2/a.exe", false)
+            && !IsAllowedUpdateUrl("https://evil.example.com/a.exe", true)
+            && !IsAllowedUpdateUrl("https://evil-rx-tools.pages.dev/a.exe", true)
+            && !IsAllowedUpdateUrl("http://example.com/a.exe", true)
+            && !IsAllowedUpdateUrl("http://192.168.1.10/a.exe", true)
+            && !IsAllowedUpdateUrl("http://127.0.0.1:18080/version.json", false)
+            && IsAllowedUpdateUrl("http://127.0.0.1:18080/version.json", true)
+            && IsAllowedUpdateUrl("http://localhost:18080/a.exe", true)
+            && !DownloadAndVerify("http://example.com/a.exe", goodSha, Path.Combine(tmpDir, "http.bin")), "");
+        chk("更新下载：生产默认拒绝 file:// 与 UNC 路径",
+            !DownloadAndVerify(fileUrl, goodSha, Path.Combine(tmpDir, "blocked_file.bin"))
+            && !DownloadAndVerify("file://attacker/share/evil.exe", goodSha, Path.Combine(tmpDir, "blocked_unc.bin"), null, true), "");
+        chk("更新跳转校验：仅允许官方域名且禁止 HTTPS 降级或跳转第三方域名",
+            IsAllowedRedirectTarget("https://rx-tools.pages.dev/a", "https://objects.githubusercontent.com/b", false)
+            && !IsAllowedRedirectTarget("https://rx-tools.pages.dev/a", "https://cdn.example.com/b", false)
+            && !IsAllowedRedirectTarget("https://rx-tools.pages.dev/a", "http://cdn.example.com/b", true)
+            && !IsAllowedRedirectTarget("https://rx-tools.pages.dev/a", "http://127.0.0.1:8080/b", true)
+            && IsAllowedRedirectTarget("http://127.0.0.1:18080/a", "http://127.0.0.1:18080/b", true), "");
+        using (var testBmp = new Bitmap(32, 16, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(testBmp)) g.Clear(Color.Black);
+            using (var sb1 = OcrService.CreateSoftwareBitmapFromBitmap(testBmp, 1))
+            using (var sb2 = OcrService.CreateSoftwareBitmapFromBitmap(testBmp, 2))
+            {
+                chk("OCR 零 PNG 位图直传：scale=1 与 scale=2 正常生成 SoftwareBitmap",
+                    sb1 != null && sb1.PixelWidth == 32 && sb1.PixelHeight == 16
+                    && sb2 != null && sb2.PixelWidth == 64 && sb2.PixelHeight == 32, "");
+            }
+        }
+        Native.LogWarn(null, null);
+        Native.LogWarn("selftest", new InvalidOperationException("rate-limit-check"));
+        Native.LogWarn("selftest", new InvalidOperationException("rate-limit-check"));
+        chk("Native.LogWarn 空参数与限流调用不抛异常", true, "");
+
+        string savedLogPath = Native.LogPath;
+        try
+        {
+            string testLog = Path.Combine(tmpDir, "rx_test.log");
+            Native.LogPath = testLog;
+            long emptySz = Native.GetLogSizeBytes();
+            File.WriteAllBytes(testLog, new byte[12]);
+            File.WriteAllBytes(testLog + ".old", new byte[8]);
+            long twoSz = Native.GetLogSizeBytes();
+            bool cleared = Native.ClearLog();
+            long afterSz = Native.GetLogSizeBytes();
+            chk("Native.GetLogSizeBytes / ClearLog 统计与清空主备日志准确",
+                emptySz == 0 && twoSz == 20 && cleared && afterSz == 0
+                && !File.Exists(testLog) && !File.Exists(testLog + ".old"), "");
+        }
+        finally { Native.LogPath = savedLogPath; }
+
+        chk("准星中心偏移钳制 Overlay.ClampOffset 边界正确",
+            Overlay.ClampOffset(-999) == Overlay.OffsetMin
+            && Overlay.ClampOffset(999) == Overlay.OffsetMax
+            && Overlay.ClampOffset(3) == 3, "");
+
+        var cpList = new List<CrosshairPreset>();
+        var cpA = new CrosshairPreset
+        {
+            Name = "狙击红点,微偏", StyleIndex = 2, ColorIndex = 4, Thickness = 3, Length = 12, Gap = 4,
+            DotSize = 3, OutlineWidth = 2, OpacityPct = 85, OffsetX = -2, OffsetY = 3, CustomImagePath = ""
+        };
+        var cpB = new CrosshairPreset
+        {
+            Name = "自定义;PNG", StyleIndex = 0, ColorIndex = 0, Thickness = 2, Length = 10, Gap = 5,
+            DotSize = 1, OutlineWidth = 1, OpacityPct = 90, OffsetX = 1, OffsetY = -1,
+            CustomImagePath = @"C:\dir\cross,semi;test.png"
+        };
+        cpList.Add(cpA);
+        cpList.Add(cpB);
+        string cpSer = CrosshairPreset.SerializePresets(cpList);
+        var cpBack = CrosshairPreset.DeserializePresets(cpSer);
+        chk("准星方案 CrosshairPreset 序列化往返无损（含特殊标点与偏移）",
+            cpBack.Count == 2
+            && cpBack[0].Name == "狙击红点,微偏" && cpBack[0].OffsetX == -2 && cpBack[0].OffsetY == 3 && cpBack[0].OpacityPct == 85
+            && cpBack[1].Name == "自定义;PNG" && cpBack[1].CustomImagePath == @"C:\dir\cross,semi;test.png", "");
+
+        var cpDefaults = CrosshairPreset.DeserializePresets("broken-data");
+        using (var ovTest = new Overlay())
+        {
+            cpDefaults[1].ApplyScalarToOverlay(ovTest);
+            bool matchBefore = cpDefaults[1].MatchesOverlay(ovTest);
+            ovTest.OffsetX = 2;
+            bool matchAfter = cpDefaults[1].MatchesOverlay(ovTest);
+            chk("准星默认方案 4 套加载与 MatchesOverlay 匹配/改动检测",
+                cpDefaults.Count == 4 && matchBefore && !matchAfter, "");
+        }
+
+        using (var strip = new CrosshairPresetStrip())
+        {
+            strip.Size = new Size(498, 74);
+            strip.Presets = cpDefaults;
+            var rc0 = strip.GetCardRect(0);
+            var rc3 = strip.GetCardRect(3);
+            chk("CrosshairPresetStrip 卡片命中测试与单实例唤醒消息常量检查",
+                strip.HitTest(new Point(rc0.X + 4, rc0.Y + 4)) == 0
+                && strip.HitTest(new Point(rc3.X + 4, rc3.Y + 4)) == 3
+                && Native.WM_RX_WAKE == 0x8001, "");
+        }
+        Func<string, bool> invalidJson = delegate(string text)
+        {
+            try { MiniJson.Parse(text); return false; }
+            catch (FormatException) { return true; }
+        };
+        chk("MiniJson：拒绝截断、重复键和尾随内容", invalidJson("{bad:123,@}") && invalidJson("[1,")
+            && invalidJson("[1,]") && invalidJson("{}x") && invalidJson("{\"ok\":true,\"ok\":false}")
+            && invalidJson("01") && invalidJson("1e+") && invalidJson("\"\\uZ123\"")
+            && (double)MiniJson.Parse(" -1.25e2 ") == -125, "");
+        chk("MiniJson：字面量精确校验（拒绝畸形 txyz/fxyz/nxyz）",
+            invalidJson("txyz") && invalidJson("fxyz") && invalidJson("nxyz")
+            && true.Equals(MiniJson.Parse("true"))
+            && false.Equals(MiniJson.Parse("false"))
+            && MiniJson.Parse("null") == null, "");
+        chk("保留 Ctrl+F10，允许单独 F10", IsReservedHotkey(0x79, 2) && !IsReservedHotkey(0x79, 0), "");
+        var releaseQuery = new TaskCompletionSource<int>();
+        var finishedQuery = new TaskCompletionSource<int>();
+        var lateResult = ServerQueryService.QueryBatch<int>(1, 60, delegate(int index)
+        {
+            releaseQuery.Task.Wait(1000);
+            finishedQuery.TrySetResult(1);
+            return 1;
+        });
+        releaseQuery.TrySetResult(1);
+        finishedQuery.Task.Wait(300);
+        chk("查服超时：迟到结果不回写快照", lateResult.Length == 1 && lateResult[0] == 0, "");
+    }
+}

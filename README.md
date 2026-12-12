@@ -1,5 +1,13 @@
 # RX 工具箱
 
+## V1.9.0
+
+- 自动倒计时跟服更准，Page Up / Page Down 可加减 1 秒。
+- 误删卡片后 10 秒内可按 Ctrl+Z 撤销。
+- 可设置启动页和屏幕提示，设置和关于页打开更快。
+
+[下载 ZIP](https://github.com/Dauskwn/rx-tools/releases/latest) · [使用说明](docs/使用说明.txt)
+
 一款专为 Garry's Mod 玩家打造的轻量级绿色辅助工具。
 单文件绿色程序：C# 5 + .NET Framework 4.8 + WinForms，零第三方运行时依赖。
 
