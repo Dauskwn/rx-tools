@@ -75,28 +75,30 @@ public partial class MainForm
         btnJoinOptions.Visible = m == 3;
         btnJoinOptions.Text = expand ? "收起设置  ▲" : "进服设置  ▼";
         btnJoinOptions.SetBounds(W - 116, 7, 108, 32);
-        joinSummary.Visible = m == 3 && !expand;
-        joinSummary.SetBounds(435, 12, Math.Max(0, W - 558), 24);
+        btnJoinAlerts.Visible = m == 3;
+        btnJoinAlerts.SetBounds(W - 228, 7, 106, 32);
+        joinSummary.Visible = m == 3 && !expand && W >= 756;
+        joinSummary.SetBounds(435, 12, Math.Max(0, W - 670), 24);
         int bar2Y = expand ? 114 : 52;
         int listTop = bar2Y + 38;
         bool tap = m == 0;
         serverSearch.Visible = serverFilter.Visible = btnServerAdd.Visible = !tap;
         int bx = W - 8;
-        btnServerAdd.SetBounds(bx - 78, bar2Y, 78, 30);
-        btnRefreshFav.SetBounds(bx - 188, bar2Y, 104, 30);
-        btnSyncSrv.SetBounds(bx - 282, bar2Y, 88, 30);
-        btnUncheckAll.SetBounds(bx - 360, bar2Y, 72, 30);
-        btnCheckAll.SetBounds(bx - 424, bar2Y, 58, 30);
-        int filterRight = bx - (m == 1 ? 290 : 432);
+        btnRefreshFav.SetBounds(bx - 104, bar2Y, 104, 30);
+        btnSyncSrv.SetBounds(bx - 198, bar2Y, 88, 30);
+        btnUncheckAll.SetBounds(bx - 276, bar2Y, 72, 30);
+        btnCheckAll.SetBounds(bx - 340, bar2Y, 58, 30);
+        int filterRight = bx - (m == 1 ? 206 : 348);
         serverFilter.SetBounds(filterRight - 121, bar2Y + 3, 121, 26);
         serverSearch.SetBounds(8, bar2Y + 3, Math.Max(120, filterRight - 146), 26);
-        bool add = !tap && (serverAddOpen || m == 1);
-        btnServerAdd.Text = add && m != 1 ? "收起" : "＋ 添加";
+        bool add = !tap && serverAddOpen;
+        btnServerAdd.Text = add ? "收起添加栏" : "＋ 添加服务器";
         lblNewIp.Visible = txtNewIp.Visible = lblNewAlias.Visible = txtNewAlias.Visible = btnAddFav.Visible = btnPasteFav.Visible = add;
         int hintY = H - 46;
         int ipY = hintY - 34;
         lblJoinHint.SetBounds(8, hintY + 2, W - 16, 42);
-        lblListHint.SetBounds(8, ipY + 5, W - 200, 24);
+        lblListHint.SetBounds(8, ipY + 5, W - 306, 24);
+        btnServerAdd.SetBounds(W - 290, ipY, 106, 30);
         btnEditFav.SetBounds(W - 178, ipY, 76, 30);
         btnDelFav.SetBounds(W - 96, ipY, 88, 30);
         if (add)
@@ -116,14 +118,16 @@ public partial class MainForm
         if (lvSrv != null) lvSrv.SetBounds(8, listTop, W - 16, listH);
         if (lvSrv != null && lvSrv.Columns.Count == 7)
         {
-            bool wide = (W >= 840);
-            int wAlias = wide ? 90 : 84;
-            int wMap = wide ? 104 : 72;
-            int wRound = wide ? 116 : 110;
-            int wPing = 58;
-            int wPl = wide ? 126 : 113;
-            int wAddr = wide ? 158 : 152;
-            int wReal = Math.Max(110, W - 16 - wAlias - wMap - wRound - wPing - wPl - wAddr - 26);
+            // 先为服名留出辨识空间，剩余宽度再逐步还给地图、地址等列。
+            int usable = W - 16 - SystemInformation.VerticalScrollBarWidth - 4;
+            int extra = Math.Max(0, usable - 700);
+            int wAlias = 102 + Math.Min(12, extra / 20);
+            int wMap = 66 + Math.Min(48, extra / 10);
+            int wRound = 136;
+            int wPing = 54 + Math.Min(8, extra / 32);
+            int wPl = 98 + Math.Min(24, extra / 16);
+            int wAddr = 88 + Math.Min(76, extra / 3);
+            int wReal = Math.Max(144, usable - wAlias - wMap - wRound - wPing - wPl - wAddr);
             lvSrv.Columns[0].Width = wAlias;
             lvSrv.Columns[1].Width = wReal;
             lvSrv.Columns[2].Width = wMap;
@@ -260,7 +264,6 @@ public partial class MainForm
             && string.Equals(addr, joinSession.CurrentAddress, StringComparison.OrdinalIgnoreCase);
 
         string col0 = isCurrentTarget ? ("▶ " + (alias.Length > 0 ? alias : "目标服")) : alias;
-        if (serverStars.Contains(addr)) col0 = "★ " + col0;
         if (it.SubItems[0].Text != col0) it.SubItems[0].Text = col0;
         Color rowBg = IsDark ? Color.FromArgb(13, 17, 23) : Color.White;
         it.BackColor = rowBg;
@@ -283,6 +286,8 @@ public partial class MainForm
         string mp = (i < favMap.Length && !string.IsNullOrEmpty(favMap[i])) ? favMap[i] : "—";
         if (it.SubItems[2].Text != mp) it.SubItems[2].Text = mp;
         it.SubItems[2].ForeColor = ThemePalette.TextSecondary;
+        string details = (rname == "—" ? "" : rname + "\r\n") + (mp == "—" ? "" : mp + "  ·  ") + addr;
+        if (it.ToolTipText != details) it.ToolTipText = details;
 
         // 回合列（状态站中转缓存 + 本地秒推算）
         ApplySrvRoundSubItem(addr, it, rowBg, System.Diagnostics.Stopwatch.GetTimestamp());
@@ -318,7 +323,8 @@ public partial class MainForm
         {
             bool full = favMax[i] > 0 && favCount[i] >= favMax[i];
             bool eligible = JoinSession.IsSlotAvailable(favCount[i], favMax[i], JoinSession.SlotMinFreeForVip(slotHasVip == 1));
-            txt = favCount[i] + "/" + favMax[i] + (full ? " 满员" : eligible ? " 可进" : " 预留");
+            bool waiting = eligible && HoldLastRound(addr);
+            txt = favCount[i] + "/" + favMax[i] + (full ? " 满员" : waiting ? " 暂缓" : eligible ? " 可进" : " 预留");
             capTag = new int[] { favCount[i], favMax[i] };
             if (IsDark)
             {
@@ -330,7 +336,7 @@ public partial class MainForm
                 fg = full ? Color.FromArgb(185, 28, 28) : Color.FromArgb(21, 128, 61);
                 bg = full ? Color.FromArgb(254, 226, 226) : Color.FromArgb(220, 252, 231);
             }
-            if (!full && !eligible) { fg = ThemePalette.Warning; bg = ThemePalette.WarningSoft; }
+            if (waiting || (!full && !eligible)) { fg = ThemePalette.Warning; bg = ThemePalette.WarningSoft; }
             boldCount = true;
         }
         if (it.SubItems[5].Text != txt) it.SubItems[5].Text = txt;
@@ -357,6 +363,12 @@ public partial class MainForm
         {
             rfg = IsDark ? Color.FromArgb(125, 190, 255) : Color.FromArgb(24, 78, 148);
         }
+        else if (kind == 3)
+        {
+            rfg = IsDark ? Color.FromArgb(255, 209, 103) : Color.FromArgb(145, 85, 0);
+            rbg = IsDark ? Color.FromArgb(60, 46, 20) : Color.FromArgb(255, 247, 215);
+            rbold = true;
+        }
         else if (kind == 2)
         {
             rfg = IsDark ? Color.FromArgb(253, 186, 116) : Color.FromArgb(194, 65, 12);
@@ -375,6 +387,14 @@ public partial class MainForm
 
     void RefreshSrvRoundCells()
     {
+        for (int i = 0; i < serverRows.Count; i++)
+        {
+            var item = serverRows[i];
+            if (item.SubItems.Count < 6 || i >= favCount.Length || favCount[i] < 0) continue;
+            bool waiting = JoinSession.IsSlotAvailable(favCount[i], favMax[i], JoinSession.SlotMinFreeForVip(slotHasVip == 1))
+                && HoldLastRound((string)item.Tag);
+            if (waiting != item.SubItems[5].Text.EndsWith(" 暂缓")) UpdateSrvRow(i);
+        }
         if (lvSrv == null || lvSrv.Items.Count == 0) return;
         Color rowBg = IsDark ? Color.FromArgb(13, 17, 23) : Color.White;
         long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -398,11 +418,12 @@ public partial class MainForm
         DateTime now = DateTime.Now;
         if (!force && srvStatusBackoffUntil > now) return;
         if (force && lastSrvStatusAt != DateTime.MinValue && (now - lastSrvStatusAt).TotalSeconds < 5.0) return;
-        double minIntervalSec = srvStatusFallbackMode ? 30.0 : 20.0;
+        double minIntervalSec = (srvStatusFallbackMode ? 30.0 : 20.0) + statusExtraSeconds;
         if (!force && lastSrvStatusAt != DateTime.MinValue && (now - lastSrvStatusAt).TotalSeconds < minIntervalSec) return;
         if (Interlocked.CompareExchange(ref srvStatusBusy, 1, 0) != 0) return;
 
         lastSrvStatusAt = now;
+        statusExtraSeconds = statusJitter.NextDouble() * 3;
         ThreadPool.QueueUserWorkItem(delegate
         {
             Dictionary<string, ServerRoundState> parsed = null;
@@ -413,7 +434,7 @@ public partial class MainForm
                 long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 parsed = ServerStatusService.FetchServerStatusWithFallback(
                     delegate(string targetUrl) { return HttpGetStatusText(targetUrl, 4500); },
-                    nowTicks, out usedFallback, out errMsg);
+                    nowTicks, out usedFallback, out errMsg, srvStatusRoutes);
                 if (parsed != null)
                 {
                     long received = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -446,7 +467,15 @@ public partial class MainForm
                 else if (!usedFallback && srvStatusFallbackMode)
                     Native.Log("srv status recovered to proxy");
                 srvStatusFallbackMode = usedFallback;
-                ServerStatusService.MergeServerRoundStates(srvRoundMap, parsed);
+                string target = timerAutoSync ? GetTimerAutoTargetAddr() : "";
+                ServerStatusService.MergeServerRoundStates(srvRoundMap, parsed, delegate(ServerRoundState sample, string decision, int delta)
+                {
+                    if (!string.Equals(sample.Key, target, StringComparison.OrdinalIgnoreCase)) return;
+                    Native.Log("timer sync " + decision + " delta=" + delta + " raw=" + sample.RoundTimeLeft
+                        + " age=" + sample.CacheAgeSec + " offset=" + timerAutoOffsetSec
+                        + " route=" + (sample.Direct ? "direct" : "proxy") + " ms=" + sample.RequestMs);
+                });
+                if (serverFilter.SelectedIndex >= 4) FilterServers();
                 RefreshSrvRoundCells();
                 if (timerAutoSync) SyncTimerFromServerStatus(false);
                 UpdateJoinHint();
@@ -541,7 +570,8 @@ public partial class MainForm
 
     string JoinStopHint()
     {
-        return hotkeysOff ? "请在挤服助手中点击停止" : "按 " + KeyName(2) + " 停止";
+        if (hotkeysOff || DuplicateBinding(2)) return trayIcon != null && trayIcon.Visible ? "在挤服助手或托盘中停止" : "在挤服助手中点击停止";
+        return (hotkeysGameOnly ? "游戏内按 " : "按 ") + KeyName(2) + " 停止";
     }
 
     void UpdateJoinHint()
@@ -576,7 +606,7 @@ public partial class MainForm
         if (lblListHint != null && m != 0)
         {
             string summary = m == 1 ? "单击选择目标，或输入地址" : "已勾选 " + nchk + " 台" + (hidden > 0 ? "（含隐藏 " + hidden + " 台）" : "");
-            lblListHint.Text = serverRows.Count == 0 ? "暂无服务器。点击「同步列表」或「＋ 添加」。" :
+            lblListHint.Text = serverRows.Count == 0 ? (serverAddOpen ? "暂无服务器。可同步列表或在上方添加地址。" : "暂无服务器。点击「同步列表」或「＋ 添加服务器」。") :
                 (total == 0 ? "无匹配 · " : "显示 " + total + " / " + serverRows.Count + "  ·  ") + summary
                 + (lastServerRefresh == "" ? "" : "  ·  更新于 " + lastServerRefresh);
         }
@@ -603,10 +633,13 @@ public partial class MainForm
                 return;
             }
             lblJoinHint.Text = (nchk == 0 ? "先勾选至少一台服务器，再开始自动进服。" : "将通过 Steam 连接最先满足条件的服务器。")
-                + "\r\n连接条件：" + vipTxt + " · 每 " + pollTxt + " · " + afterTxt;
+                + "\r\n连接条件：" + vipTxt + " · 每 " + pollTxt + " · " + afterTxt
+                + (joinAlerts.Wait ? " · 最后一局不足 " + joinAlerts.WaitMinutes + " 分钟暂缓" : "");
             return;
         }
-        if (m == 0) mode = "此模式只模拟回车键，不使用服务器列表。";
+        if (joinSession.Active) mode = joinSession.Summary() + " · " + JoinStopHint();
+        else if (m == 0) mode = "此模式只模拟回车键，不使用服务器列表。";
+        else if (ActionKey(2).Length == 0) mode = "在游戏中按 ~ 打开控制台，再点击上方开始按钮。";
         else mode = "在游戏中按 ~ 打开控制台，再按 " + KeyName(2) + (m == 2 ? " 依次连接勾选的服务器。" : " 重试连接目标服务器。");
         lblJoinHint.Text = m == 0 ? mode : (m == 1 ? "进服目标：" + selTxt : "轮询目标：已勾选 " + nchk + " 台服务器") + "\r\n" + mode;
     }

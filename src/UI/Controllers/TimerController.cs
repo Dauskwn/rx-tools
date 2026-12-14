@@ -9,16 +9,20 @@ using System.Windows.Forms;
 public partial class MainForm
 {
     readonly TimerService countdown = new TimerService();
+    readonly TimerAutoSync.Calibration timerCalibration = new TimerAutoSync.Calibration();
 
     // ---------- 倒计时与「时间链」核心控制 ----------
     readonly List<string> timerAutoServerAddrs = new List<string>();
     int timerFollowVersion;
+    string confirmedFollowAddr = "";
+    TimerAutoSync.Match followMatch;
 
     void ResetTimerFollow(string address)
     {
         timerFollowVersion++;
+        confirmedFollowAddr = "";
+        followMatch = TimerAutoSync.Match.Pending;
         timerResolvedAutoAddr = address;
-        timerAutoScanNote = "";
         lastTimerAutoScanAt = DateTime.MinValue;
     }
 
@@ -29,6 +33,7 @@ public partial class MainForm
         suppressTimerCtrl = true;
         try
         {
+            var previous = new HashSet<string>(timerAutoServerAddrs, StringComparer.OrdinalIgnoreCase);
             timerAutoServerAddrs.Clear();
             cmbTimerAutoSrv.Items.Clear();
 
@@ -62,6 +67,11 @@ public partial class MainForm
                 ResetTimerFollow("");
             }
             if (timerResolvedAutoAddr.Length > 0 && !timerAutoServerAddrs.Contains(timerResolvedAutoAddr)) ResetTimerFollow("");
+            if (!previous.SetEquals(timerAutoServerAddrs))
+            {
+                timerFollowVersion++;
+                lastTimerAutoScanAt = DateTime.MinValue;
+            }
             if (selIdx >= 0 && selIdx < cmbTimerAutoSrv.Items.Count)
                 cmbTimerAutoSrv.SelectedIndex = selIdx;
             cmbTimerAutoSrv.Enabled = (cmbTimerAutoSrv.Items.Count > 0);
@@ -111,7 +121,6 @@ public partial class MainForm
         string needle = (mySteamName ?? "").Trim();
         if (needle.Length == 0)
         {
-            timerAutoScanNote = "请在设置填写游戏昵称";
             if (timerAutoSync) UpdateTimerUi();
             return;
         }
@@ -123,18 +132,25 @@ public partial class MainForm
         lastTimerAutoScanAt = now;
         int version = timerFollowVersion;
         string[] favSnap = (string[])favList.Clone();
+        if (favSnap.Length == 0)
+        {
+            Interlocked.Exchange(ref timerAutoScanBusy, 0);
+            ApplyTimerFollowResult(version, "", TimerAutoSync.Match.Empty);
+            return;
+        }
         ThreadPool.QueueUserWorkItem(delegate
         {
             string foundAddr = "";
+            TimerAutoSync.Match match = TimerAutoSync.Match.Unavailable;
             try
             {
                 foundAddr = TimerAutoSync.FindServerContainingPlayerName(needle, favSnap, delegate(string host, int port)
                 {
                     List<string> names;
                     return ServerQueryService.A2SQueryPlayerNames(host, port, 1500, out names) ? names : null;
-                });
+                }, out match);
             }
-            catch { }
+            catch { match = TimerAutoSync.Match.Unavailable; }
 
             if (isClosing || IsDisposed)
             {
@@ -145,19 +161,34 @@ public partial class MainForm
             SafeBeginInvoke(delegate
             {
                 Interlocked.Exchange(ref timerAutoScanBusy, 0);
-                if (needle == (mySteamName ?? "").Trim()) ApplyTimerFollowResult(version, foundAddr);
+                if (needle == (mySteamName ?? "").Trim()) ApplyTimerFollowResult(version, foundAddr, match);
             });
         });
     }
 
-    void ApplyTimerFollowResult(int version, string foundAddr)
+    void ApplyTimerFollowResult(int version, string foundAddr, TimerAutoSync.Match match = TimerAutoSync.Match.Missing)
     {
         if (version != timerFollowVersion || !timerAutoSync || !IsTimerAutoFollowMode()) return;
-        if (!string.IsNullOrEmpty(foundAddr) && !timerAutoServerAddrs.Contains(foundAddr)) foundAddr = "";
+        if (!string.IsNullOrEmpty(foundAddr) && !timerAutoServerAddrs.Contains(foundAddr)) return;
+        followMatch = match;
         bool changed = timerResolvedAutoAddr != foundAddr;
         timerResolvedAutoAddr = foundAddr ?? "";
-        timerAutoScanNote = timerResolvedAutoAddr.Length == 0 ? "未在收藏的服务器中找到该昵称" : "";
+        confirmedFollowAddr = timerResolvedAutoAddr;
         SyncTimerFromServerStatus(changed);
+    }
+
+    string FollowStatus(bool details)
+    {
+        if (string.IsNullOrWhiteSpace(mySteamName)) return "未设置昵称";
+        if (favList.Length == 0) return "请先添加服务器";
+        if (timerAutoScanBusy != 0 || followMatch == TimerAutoSync.Match.Pending) return "正在查找服务器";
+        switch (followMatch)
+        {
+            case TimerAutoSync.Match.Ambiguous: return details ? "多台服务器有匹配昵称，请填写完整昵称或手动选服" : "昵称匹配多台服务器";
+            case TimerAutoSync.Match.Unavailable: return details ? "未取得玩家列表，稍后自动重试，也可手动选服" : "玩家列表暂不可用";
+            case TimerAutoSync.Match.Incomplete: return details ? "部分服务器未响应，暂未找到昵称，稍后自动重试" : "部分服务器未响应";
+            default: return details ? "未在收藏的服务器中找到该昵称" : "未找到所在服务器";
+        }
     }
 
     ServerRoundState GetTimerAutoRoundState()
@@ -196,10 +227,14 @@ public partial class MainForm
             return countdown.Running ? (countdown.Paused ? "已暂停 " : "") + time
                 : countdown.RemainingSeconds == 0 ? "已结束" : "未启动";
         var round = GetTimerAutoRoundState();
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        string phase = TimerAutoSync.PhaseLabel(round, now);
+        if (phase.Length > 0) return (round.IsCachedFallback ? "估算 " : "") + phase + (round.GetLiveRemainSec(now) > 0 ? " " + time : "");
         if (HasLiveTime()) return (round.IsCachedFallback ? "估算 " : "已同步 ") + time;
         if (IsTimerAutoFollowMode() && GetTimerAutoTargetAddr().Length == 0)
-            return string.IsNullOrWhiteSpace(mySteamName) ? "未设置昵称" : timerAutoScanBusy != 0 || timerAutoScanNote.Length == 0 ? "正在查找服务器" : "未找到所在服务器";
-        return round != null && round.RoundTimeLeft >= 0 ? "数据已过期" : "等待同步";
+            return FollowStatus(false);
+        if (timerCalibration.PossibleRestart(now)) return "疑似重启，等待同步";
+        return round != null && round.RoundTimeLeft >= 0 ? "暂无最新数据" : "等待同步";
     }
 
     void LoadTimerNodesForAutoMode()
@@ -228,25 +263,12 @@ public partial class MainForm
             forceUi = true;
         }
         long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool adjustable = timerCalibration.Observe(GetTimerAutoTargetAddr(), st, nowTicks);
         int liveSec = TimerAutoSync.RemainingSeconds(st, nowTicks, timerAutoOffsetSec);
-        if (liveSec >= 0)
-        {
-            countdown.RemainingSeconds = liveSec;
-            EvaluateCurrentTimeline();
-            if (timerActiveFlash == 0)
-            {
-                timerFlashDim = false;
-                timerPulseAlpha = 1.0f;
-            }
-        }
-        else
-        {
-            timerActiveColorIdx = timerColorIdx;
-            timerActiveFlash = 0;
-            timerActiveLabel = st == null ? "等待同步" : st.RoundTimeLeft >= 0 ? "数据过期" : st.RoundPhase;
-            timerFlashDim = false;
-            timerPulseAlpha = 1.0f;
-        }
+        if (adjustable) liveSec = Math.Max(0, st.GetLiveRemainSec(nowTicks) + timerCalibration.Offset(timerAutoOffsetSec));
+        if (liveSec >= 0) countdown.RemainingSeconds = liveSec;
+        EvaluateCurrentTimeline();
+        if (timerActiveFlash == 0) { timerFlashDim = false; timerPulseAlpha = 1.0f; }
         SyncTimerOverlay(forceUi);
         UpdateTimerUi();
     }
@@ -280,6 +302,24 @@ public partial class MainForm
 
     void EvaluateCurrentTimeline()
     {
+        if (timerAutoSync)
+        {
+            var round = GetTimerAutoRoundState();
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            string phase = TimerAutoSync.PhaseLabel(round, now);
+            if (phase.Length > 0 || round == null || round.GetLiveRemainSec(now) < 0)
+            {
+                timerActiveLabel = phase.Length > 0 ? phase : round == null ? "等待同步" : round.Age(now) > round.ValidForSec ? "暂无最新数据"
+                    : string.IsNullOrEmpty(round.RoundPhase) ? "等待同步" : round.RoundPhase;
+                if (round == null && IsTimerAutoFollowMode() && GetTimerAutoTargetAddr().Length == 0) timerActiveLabel = FollowStatus(false);
+                else if (phase.Length == 0 && timerCalibration.PossibleRestart(now)) timerActiveLabel = "疑似重启，等待同步";
+                timerActiveColorIdx = timerColorIdx;
+                timerActiveFlash = 0;
+                timerFlashDim = false;
+                timerPulseAlpha = 1.0f;
+                return;
+            }
+        }
         TimerChainPreset.EvaluateTimeline(timerNodes, countdown.RemainingSeconds, timerColorIdx,
             out timerActiveColorIdx, out timerActiveFlash, out timerActiveLabel);
     }
@@ -409,7 +449,7 @@ public partial class MainForm
             lastTimerOverlayLabel = lbl;
             layoutChanged = true;
         }
-        var round = GetTimerAutoRoundState();
+        var round = timerAutoSync ? GetTimerAutoRoundState() : null;
         bool canPreview = !timerAutoSync || (round != null && round.GetLiveRemainSec(System.Diagnostics.Stopwatch.GetTimestamp()) >= 0);
         string prevTxt = timerShowEventPreview && canPreview ? TimerAutoSync.GetTimerEventPreviewText(countdown.RemainingSeconds, round) : "";
         if (prevTxt != lastTimerPreviewText)
@@ -430,8 +470,15 @@ public partial class MainForm
         timerOverlay.ActiveLabel = lbl;
         timerOverlay.ShowEventPreview = timerShowEventPreview;
         timerOverlay.EventPreviewText = prevTxt;
+        long hintNow = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool adjustable = timerAutoSync && timerCalibration.Observe(GetTimerAutoTargetAddr(), round, hintNow);
+        string calibration = adjustable && hintNow < timerCalibration.HintUntil ? "校准 " + timerCalibration.Offset(timerAutoOffsetSec).ToString("+0;-0;0") + " 秒" : "";
+        if (timerOverlay.ReserveCalibration != timerAutoSync) layoutChanged = true;
+        timerOverlay.ReserveCalibration = timerAutoSync;
+        timerOverlay.CalibrationText = calibration;
         timerOverlay.FontSize = timerFontSize;
         timerOverlay.AnchorIndex = timerAnchorIdx;
+        timerOverlay.DisplayDevice = timerScreen;
         timerOverlay.OffsetX = timerOffX;
         timerOverlay.OffsetY = timerOffY;
         if (layoutChanged) timerOverlay.ApplyBoundsAndTopmost();

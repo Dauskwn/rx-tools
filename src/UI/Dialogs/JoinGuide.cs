@@ -71,7 +71,7 @@ public partial class MainForm
                 "· 服务器已加入高频重连冷却，满员期间持续发 connect 容易触发 30 秒惩罚。",
                 "",
                 "2. 工作方式",
-                "· 自动把 \"connect IP:端口\" 写入剪贴板并在控制台粘贴回车，停止后自动恢复原剪贴板与输入法。",
+                "· 在控制台粘贴 connect 指令并回车。停止时尝试恢复原文本和输入法；中途复制新内容会停止自动粘贴。",
                 "· GMod 会拦截外部模拟打开控制台，因此需要手动按 ~ 打开控制台。",
             };
         }
@@ -137,7 +137,7 @@ public partial class MainForm
             f.Controls.Add(lbTitle);
 
             var tabsG = new ThemedTabControl();
-            // 顶部警示条：控制台必须手动开 + 剪贴板会被刷屏
+            // 顶部警示条按当前模式说明操作前提。
             var warn = new Label();
             warn.SetBounds(16, 40, 752, 40);
             warn.BackColor = Color.FromArgb(255, 240, 236);
@@ -255,7 +255,7 @@ public partial class MainForm
             }
 
             var lb34 = new Label();
-            lb34.Text = "③ 回到工具箱，点击“粘贴添加”，或在“IP:端口”中粘贴地址后点击“★ 加入收藏”。\r\n"
+            lb34.Text = "③ 回到工具箱，点击“粘贴添加”，或在“IP:端口”中粘贴地址后点击“添加服务器”。\r\n"
                 + "    工具箱会尝试查询并保存服务器名称。如需删除，请选中该行，点击“删除所选行”。";
             lb34.Font = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Regular);
             lb34.ForeColor = Color.FromArgb(70, 80, 95);

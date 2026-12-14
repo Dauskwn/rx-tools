@@ -89,6 +89,7 @@ internal static class ImageHostingService
         try
         {
             var req = (HttpWebRequest)WebRequest.Create(PICUI_UPLOAD_API);
+            req.AllowAutoRedirect = false;
             req.Method = "POST";
             req.ContentType = "multipart/form-data; boundary=" + boundary;
             req.Accept = "application/json";
@@ -154,6 +155,14 @@ internal static class ImageHostingService
         out bool dedup,
         out string errorMsg)
     {
+        bool pending;
+        return ParseCfImageUploadResult(json, out delToken, out ipUsedBytes, out ipQuotaBytes, out dedup, out pending, out errorMsg);
+    }
+
+    internal static string ParseCfImageUploadResult(string json, out string delToken, out long ipUsedBytes,
+        out long ipQuotaBytes, out bool dedup, out bool quotaPending, out string errorMsg)
+    {
+        quotaPending = false;
         delToken = "";
         ipUsedBytes = 0;
         ipQuotaBytes = 0;
@@ -198,7 +207,15 @@ internal static class ImageHostingService
             return "";
         }
         delToken = MiniJson.JsonField(trimmed, "delToken").Trim();
+        quotaPending = Regex.IsMatch(trimmed, "\"quotaPending\"\\s*:\\s*true\\b");
         return url;
+    }
+
+    internal static bool ParseCfImageDeleteResult(string json, out long refundedBytes, out long ipUsedBytes,
+        out long ipQuotaBytes, out bool alreadyDeleted, out string errorMsg)
+    {
+        bool pending;
+        return ParseCfImageDeleteResult(json, out refundedBytes, out ipUsedBytes, out ipQuotaBytes, out alreadyDeleted, out pending, out errorMsg);
     }
 
     internal static bool ParseCfImageDeleteResult(
@@ -207,12 +224,14 @@ internal static class ImageHostingService
         out long ipUsedBytes,
         out long ipQuotaBytes,
         out bool alreadyDeleted,
+        out bool quotaPending,
         out string errorMsg)
     {
         refundedBytes = 0;
         ipUsedBytes = 0;
         ipQuotaBytes = 0;
         alreadyDeleted = false;
+        quotaPending = false;
         errorMsg = "";
 
         if (string.IsNullOrEmpty(json))
@@ -240,13 +259,15 @@ internal static class ImageHostingService
         try { response = MiniJson.Parse(trimmed) as Dictionary<string, object>; } catch (FormatException) { }
         object flag;
         alreadyDeleted = response != null && response.TryGetValue("alreadyDeleted", out flag) && true.Equals(flag);
+        bool deleted = response != null && response.TryGetValue("deleted", out flag) && true.Equals(flag);
         if (response == null || !response.TryGetValue("ok", out flag) || !true.Equals(flag)
-            || (!alreadyDeleted && (!response.TryGetValue("deleted", out flag) || !true.Equals(flag))))
+            || alreadyDeleted == deleted)
         {
             string err = MiniJson.JsonField(trimmed, "error").Replace("\\/", "/").Trim();
             errorMsg = !string.IsNullOrEmpty(err) ? err : "云端删除失败";
             return false;
         }
+        quotaPending = response.TryGetValue("quotaPending", out flag) && true.Equals(flag);
         return true;
     }
 
@@ -256,8 +277,11 @@ internal static class ImageHostingService
         out long refundedBytes,
         out long ipUsedBytes,
         out long ipQuotaBytes,
+        out bool alreadyDeleted,
+        out bool quotaPending,
         out string errorMsg)
     {
+        alreadyDeleted = quotaPending = false;
         refundedBytes = 0;
         ipUsedBytes = 0;
         ipQuotaBytes = 0;
@@ -314,8 +338,7 @@ internal static class ImageHostingService
             return false;
         }
 
-        bool alreadyDeleted;
-        return ParseCfImageDeleteResult(respText, out refundedBytes, out ipUsedBytes, out ipQuotaBytes, out alreadyDeleted, out errorMsg);
+        return ParseCfImageDeleteResult(respText, out refundedBytes, out ipUsedBytes, out ipQuotaBytes, out alreadyDeleted, out quotaPending, out errorMsg);
     }
 
     internal static string UploadImageBytesToCf(
@@ -325,8 +348,10 @@ internal static class ImageHostingService
         out long ipUsedBytes,
         out long ipQuotaBytes,
         out bool dedup,
+        out bool quotaPending,
         out string errorMsg)
     {
+        quotaPending = false;
         delToken = "";
         ipUsedBytes = 0;
         ipQuotaBytes = 0;
@@ -350,6 +375,7 @@ internal static class ImageHostingService
         try
         {
             var req = (HttpWebRequest)WebRequest.Create(CF_IMG_UPLOAD_API);
+            req.AllowAutoRedirect = false;
             req.Method = "POST";
             req.ContentType = "application/octet-stream";
             req.Accept = "application/json";
@@ -388,7 +414,7 @@ internal static class ImageHostingService
             return "";
         }
 
-        return ParseCfImageUploadResult(respText, out delToken, out ipUsedBytes, out ipQuotaBytes, out dedup, out errorMsg);
+        return ParseCfImageUploadResult(respText, out delToken, out ipUsedBytes, out ipQuotaBytes, out dedup, out quotaPending, out errorMsg);
     }
 
     internal static string UploadImageBytesAuto(
@@ -425,8 +451,10 @@ internal static class ImageHostingService
         hostLabel = "RX 专属图床 (CF R2)";
         long used, quota;
         bool dedup;
-        string url = UploadImageBytesToCf(raw, fileName, out delToken, out used, out quota, out dedup, out errorMsg);
-        if (!string.IsNullOrEmpty(url) && quota > 0)
+        bool quotaPending;
+        string url = UploadImageBytesToCf(raw, fileName, out delToken, out used, out quota, out dedup, out quotaPending, out errorMsg);
+        if (!string.IsNullOrEmpty(url) && quotaPending) quotaNote = "\r\n上传成功，额度待核对";
+        else if (!string.IsNullOrEmpty(url) && quota > 0)
         {
             quotaNote = string.Format("\r\n当前 IP 配额：{0:0.0} / {1:0} MB{2}",
                 used / (1024.0 * 1024.0),

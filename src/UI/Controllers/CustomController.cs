@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Windows.Forms;
 
@@ -9,6 +10,24 @@ public partial class MainForm
     int customSampleVer;
     internal bool CardListMode;
     internal Action RefreshCardView;
+    internal readonly List<string> RecentCards = new List<string>();
+    internal bool RememberCards = true;
+    internal event Action RecentCardsChanged;
+
+    internal void RememberCardCopy(string id)
+    {
+        if (!RememberCards || string.IsNullOrEmpty(id)) return;
+        RecentCards.Remove(id);
+        RecentCards.Insert(0, id);
+        if (RecentCards.Count > 50) RecentCards.RemoveAt(50);
+        if (RecentCardsChanged != null) RecentCardsChanged();
+    }
+
+    internal void ClearRecentCards()
+    {
+        RecentCards.Clear();
+        if (RecentCardsChanged != null) RecentCardsChanged();
+    }
     internal void SetCardView(bool list)
     {
         CardListMode = list;
@@ -22,13 +41,14 @@ public partial class MainForm
         return view.Build();
     }
 
-    internal bool CopyCustomEntry(string title, string rawBody, bool forceStaticBitmap)
+    internal bool CopyCustomEntry(string title, string rawBody, bool forceStaticBitmap, string id)
     {
         int kind;
         string imgSrc;
         if (!CustomBody.ParseCustomBody(rawBody, out kind, out imgSrc))
         {
             if (!CopyToClipboard(title, rawBody)) return false;
+            RememberCardCopy(id);
             return true;
         }
 
@@ -64,6 +84,7 @@ public partial class MainForm
                 if (ImageClipboard.CopyImageFile(cp))
                 {
                     if (toast != null) toast.ShowText("已复制静态图片：" + title);
+                    RememberCardCopy(id);
                     return true;
                 }
                 else if (toast != null) toast.ShowText("复制图片失败，请检查剪贴板占用");
@@ -82,6 +103,7 @@ public partial class MainForm
             }
             else { toast.ShowText("复制失败：剪贴板正被其它软件占用"); return false; }
         }
+        RememberCardCopy(id);
         return true;
     }
 

@@ -8,7 +8,7 @@ internal sealed class CardViewport : Panel
 {
     internal bool ListMode;
     internal string Group;
-    internal readonly List<string> Recent = new List<string>();
+    readonly List<string> Recent;
     int Row { get { return ListMode ? 58 : 96; } }
     readonly CustomStore store;
     readonly VScrollBar scroll = new VScrollBar();
@@ -16,10 +16,12 @@ internal sealed class CardViewport : Panel
     readonly Label empty = new Label { AutoSize = true, UseMnemonic = false, Location = new Point(8, 20) };
     readonly List<int> matches = new List<int>();
     internal Func<int, CustomPhraseCard> CreateCard;
+    internal List<CustomEntry> MatchingCards() { return matches.ConvertAll(i => store[i]); }
 
-    internal CardViewport(CustomStore store)
+    internal CardViewport(CustomStore store, List<string> recent = null)
     {
         this.store = store;
+        Recent = recent ?? new List<string>();
         DoubleBuffered = true;
         SetStyle(ControlStyles.Selectable, true);
         TabStop = true;
@@ -45,7 +47,8 @@ internal sealed class CardViewport : Panel
             bool image = CustomBody.ParseCustomBody(entry.Body, out kind, out src);
             if ((category == 1 && image) || (category == 2 && !image)) continue;
             if (query.Length == 0 || entry.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
-                || entry.Body.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) matches.Add(i);
+                || entry.Group.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+                || (image ? src : entry.Body).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) matches.Add(i);
         }
         if (category == 4) matches.Sort(delegate(int a, int b) { return Recent.IndexOf(store[a].Id).CompareTo(Recent.IndexOf(store[b].Id)); });
         empty.Text = store.Count == 0 ? "点击「新建文本」或拖入图片，创建第一张卡片。"
@@ -56,7 +59,7 @@ internal sealed class CardViewport : Panel
         UpdateRange(resetScroll);
     }
 
-    int Columns { get { return ListMode ? 1 : Math.Max(1, (ClientSize.Width - scroll.Width) / 244); } }
+    int Columns { get { return ListMode ? 1 : Math.Max(1, (ClientSize.Width - scroll.Width) / 282); } }
     int MaxOffset { get { return Math.Max(0, scroll.Maximum - scroll.LargeChange + 1); } }
     bool updating;
     void UpdateRange(bool reset)

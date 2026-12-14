@@ -18,8 +18,151 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
+    static void TestStatusCorrections(Action<string, bool, string> chk)
+    {
+        long freq = System.Diagnostics.Stopwatch.Frequency;
+        var map = new Dictionary<string, ServerRoundState>();
+        Func<int, int, ServerRoundState> sample = delegate(int sec, int remain)
+        {
+            return new ServerRoundState { Key = "a", RoundTimeLeft = remain, RoundsLeft = 3,
+                RoundPhase = "回合中", ModeName = "常规模式", ReceivedTicks = (sec + 1L) * freq,
+                UpdatedAt = 1000 + sec, ServerTime = 1000 + sec };
+        };
+        var decisions = new List<string>();
+        Action<ServerRoundState> merge = delegate(ServerRoundState st)
+        {
+            ServerStatusService.MergeServerRoundStates(map, new Dictionary<string, ServerRoundState> { { st.Key, st } },
+                delegate(ServerRoundState ignored, string decision, int delta) { decisions.Add(decision); });
+        };
+        merge(sample(0, 500));
+        merge(sample(30, 480));
+        var duplicate = sample(36, 480);
+        duplicate.ServerTime = duplicate.UpdatedAt = 1030;
+        merge(duplicate);
+        chk("同回合 +10 秒尖峰及重放不重置计时，保留手动校准",
+            TimerAutoSync.RemainingSeconds(map["a"], 37 * freq, -10) == 454 && map["a"].ReceivedTicks == freq, "");
+        merge(sample(60, 440));
+        chk("回归正常清除异常候选", map["a"].PendingJump == null && map["a"].UpdatedAt == 1060, "");
+        merge(sample(90, 400));
+        merge(sample(120, 370));
+        chk("连续两份独立样本确认 -10 秒调整", map["a"].RoundTimeLeft == 370 && decisions.Contains("confirmed"), "");
+        var slow = sample(150, 343); slow.RequestMs = 3500; merge(slow);
+        chk("慢请求小幅偏移先沿用本地计时", map["a"].GetLiveRemainSec(151 * freq) == 340, "");
+        var nuke = sample(151, 330); nuke.RoundPhase = "核弹倒计时"; merge(nuke);
+        chk("核弹切阶段不等待确认", map["a"] == nuke, "");
+        var five = sample(153, 318); five.ModeName = "5K"; five.RoundPhase = nuke.RoundPhase; merge(five);
+        chk("5K 切换即时接受", map["a"] == five && TimerAutoSync.DurationSeconds(five) == 1080, "");
+        merge(sample(155, 300));
+        var reset = sample(160, 305); reset.RoundsLeft = 2; merge(reset);
+        chk("局数变化及过期基准不拦截新快照", map["a"] == reset, "");
+        merge(sample(161, 500)); merge(sample(191, 480));
+        chk("暂缓校准不延长有效期", map["a"].GetLiveRemainSec(253 * freq) == -1, "");
+        merge(sample(252, 419));
+        chk("过期后接受新快照", map["a"].UpdatedAt == 1252, "");
+        map.Clear();
+        merge(sample(0, 60)); merge(sample(30, 40));
+        chk("旧计时临近结束直接接受延时", map["a"].RoundTimeLeft == 40, "");
+        merge(sample(31, 20));
+        chk("新计时临近结束直接接受缩短", map["a"].RoundTimeLeft == 20, "");
+        chk("直连仅补传输时间且排除明显时钟误差", ServerStatusService.DirectDelay(1003, 1000, 6204) == 3
+            && ServerStatusService.DirectDelay(1010, 1000, 800) == 0 && ServerStatusService.DirectDelay(999, 1000, 2000) == 0, "");
+
+        var routes = new StatusRoutes();
+        int count = 0;
+        bool direct; string error;
+        Func<string, string> fetch = delegate(string url)
+        {
+            if (url == ServerStatusService.SERVER_STATUS_API_URL) { count++; throw new WebException("timeout"); }
+            return "{\"servers\":[{\"ip\":\"127.0.0.1\",\"port\":1}]}";
+        };
+        for (int i = 0; i < 3; i++) ServerStatusService.FetchServerStatusWithFallback(fetch, freq, out direct, out error, routes);
+        DateTime now = DateTime.UtcNow;
+        chk("两次代理失败后暂走直连，到期可重试", count == 2 && !routes.Ready(false, now.AddMinutes(9))
+            && routes.Ready(false, now.AddMinutes(11)), "");
+        routes.Failed(true, now, 45);
+        ServerStatusService.FetchServerStatusWithFallback(delegate(string url) { count++; return ""; }, freq, out direct, out error, routes);
+        routes.ProxyOk(); routes.Failed(false, now, 0);
+        chk("双线路冷却不发请求，恢复清零且直连退避独立", count == 2 && routes.Ready(false, now)
+            && !routes.Ready(true, now.AddSeconds(40)) && routes.Ready(true, now.AddSeconds(46)), "");
+        chk("Retry-After 秒数和 HTTP 日期", StatusRoutes.RetrySeconds("65", now) == 65
+            && StatusRoutes.RetrySeconds(now.AddSeconds(70).ToString("R"), now) == 70 && StatusRoutes.RetrySeconds("bad", now) == 0, "");
+        routes.Failed(false, now.AddSeconds(-60), 120);
+        chk("代理探测不绕过限流", !routes.CanProbe(now.AddSeconds(59)) && routes.CanProbe(now.AddSeconds(60)), "");
+        routes = new StatusRoutes();
+        routes.Failed(false, now.AddMinutes(-2), 0);
+        routes.Failed(false, now.AddMinutes(-1), 0);
+        count = 0;
+        var recovered = ServerStatusService.FetchServerStatusWithFallback(delegate(string url)
+        {
+            count++;
+            if (url != ServerStatusService.SERVER_STATUS_API_URL) throw new WebException("timeout");
+            return fetch("mock");
+        }, freq, out direct, out error, routes);
+        chk("直连故障提前探测代理并恢复", recovered != null && !direct && count == 2 && routes.Ready(false, now), "");
+        routes.Failed(false, now.AddMinutes(-2), 0);
+        routes.Failed(false, now.AddMinutes(-1), 0);
+        routes.Failed(true, now, 120);
+        count = 0;
+        var first = ServerStatusService.FetchServerStatusWithFallback(fetch, freq, out direct, out error, routes);
+        var second = ServerStatusService.FetchServerStatusWithFallback(fetch, freq, out direct, out error, routes);
+        chk("直连限流时只探测代理一次，失败后退避", first == null && second == null && count == 1 && !routes.CanProbe(now.AddSeconds(29)), "");
+    }
+
+    static void TestLastRound(Action<string, bool, string> chk, string tmpDir)
+    {
+        long f = System.Diagnostics.Stopwatch.Frequency, t = f * 100;
+        var opt = new JoinAlerts();
+        opt.Read("LastRoundScope", "3");
+        bool legacyAll = opt.Scope == 3;
+        opt.Read("LastRoundScope", "2");
+        chk("旧全部范围保持，旧跟服回退星标，桌面提示默认关闭", legacyAll && opt.Scope == 0 && !opt.Desktop, "");
+        opt.Read("LastRoundDesktop", "1");
+        chk("可独立开启桌面提示", opt.Desktop && !opt.Enabled, "");
+        var watch = new LastRoundWatch();
+        var st = new ServerRoundState { ReceivedTicks = t, UpdatedAt = 1000, ServerTime = 1000, RoundsLeft = 0, RoundTimeLeft = 42, RoundPhase = "回合中" };
+        chk("默认只标记最后一局，不主动提醒或限制", !watch.Hold(st, t, opt) && watch.Notice(st, t, opt, true) == 0, "");
+        opt.Start = opt.End = opt.Wait = true;
+        st.RoundTimeLeft = -1; st.RoundPhase = "准备阶段";
+        chk("归零准备阶段只提醒一次，不对 -1 发尾声提醒", watch.Notice(st,t,opt,false) == 0 && watch.Notice(st,t,opt,true) == 1
+            && watch.Notice(st,t,opt,true) == 0 && !watch.Hold(st,t,opt), "");
+        st.RoundPhase = "回合中"; st.RoundTimeLeft = 480;
+        chk("等待严格按用户阈值，不影响最后一局早期", !watch.Hold(st,t,opt) && watch.Hold(st,t+f,opt) && watch.Notice(st,t,opt,true) == 0, "");
+        st.RoundPhase = "核弹倒计时"; st.RoundTimeLeft = 51;
+        var late = new LastRoundWatch();
+        chk("阶段提前切换与晚启动均仅发一次尾声提醒", watch.Notice(st,t,opt,true) == 2 && watch.Notice(st,t+f,opt,true) == 0
+            && late.Notice(st,t,opt,true) == 2 && late.Notice(st,t+f,opt,true) == 0, "");
+        st.RoundsLeft = -1; watch.Notice(st,t,opt,true); st.RoundsLeft = 0;
+        chk("短暂未知不重发，过期快照不影响条件", watch.Notice(st,t,opt,true) == 0 && !watch.Hold(st,t+91*f,opt)
+            && new LastRoundWatch().Notice(st,t+91*f,opt,true) == 0, "");
+        st.IsCachedFallback = true;
+        chk("过期兜底缓存不发提醒、不拦截进服", !watch.Hold(st,t,opt) && new LastRoundWatch().Notice(st,t,opt,true) == 0, "");
+        st.IsCachedFallback = false; st.RoundPhase = "回合结束"; st.RoundTimeLeft = 9;
+        watch.ObserveQuery(st,t,false); watch.ObserveQuery(st,t+6*f,true);
+        chk("过渡期单次人数查询失败不能判为重启", watch.Hold(st,t+6*f,opt), "");
+        watch.ObserveQuery(st,t+7*f,false); watch.ObserveQuery(st,t+10*f,false); watch.ObserveQuery(st,t+16*f,true);
+        chk("尾声连续中断恢复可越过旧状态", !watch.Hold(st,t+16*f,opt), "");
+        st.RoundsLeft = 45; watch.Notice(st,t+17*f,opt,false); st.RoundsLeft = 0; st.RoundPhase = "回合中"; st.RoundTimeLeft = 900;
+        chk("非固定局数重置后允许再次提醒", watch.Notice(st,t+18*f,opt,true) == 1, "");
+        st.ModeName = "5K"; st.RoundTimeLeft = 0;
+        int badge;
+        watch.ObserveQuery(st,t+21*f,false); watch.ObserveQuery(st,t+24*f,false); watch.ObserveQuery(st,t+30*f,true);
+        chk("5K 归零仍在回合中，网络恢复不解除等待", watch.Hold(st,t+30*f,opt) && watch.Notice(st,t+30*f,opt,true) == 0
+            && ServerStatusService.FormatRoundCell(st,t+30*f,out badge) == "最后一局 等待结局", "");
+        st.RoundPhase = "回合结束"; st.RoundTimeLeft = -1;
+        watch.ObserveQuery(st,t+31*f,false); watch.ObserveQuery(st,t+34*f,false); watch.ObserveQuery(st,t+39*f,true);
+        chk("5K 明确结束即使没有过渡秒数也能恢复", !st.WaitingForOutcome(t+39*f) && !watch.Hold(st,t+39*f,opt), "");
+        string path = Path.Combine(tmpDir,"alert-test.wav");
+        File.WriteAllBytes(path, Convert.FromBase64String("UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA=="));
+        string waveId = JoinAlerts.ImportWave(tmpDir,path);
+        File.Delete(path);
+        chk("自定义音效独立保存，配置拒绝外部路径", File.Exists(Path.Combine(tmpDir,"sounds",waveId+".wav"))
+            && opt.Read("JoinConnectSound",path) && opt.ConnectSound == "system", "");
+    }
+
     static void TestJoinAndStatus(Action<string, bool, string> chk, string tmpDir)
     {
+        TestLastRound(chk, tmpDir);
+        TestStatusCorrections(chk);
         // ---- 20. 空位蹲服（第 4 档挤服模式）规则与 UI 布局自检（双端共享） ----
         string uriV4 = JoinSession.BuildSteamGmodConnectUri("198.51.100.42:27076");
         string uriHost = JoinSession.BuildSteamGmodConnectUri("play.example.com:27016");
@@ -57,6 +200,12 @@ public partial class MainForm
             try
             {
                 mf.SwitchNavPage("join");
+                int oldSecond = mf.hkVk[1];
+                mf.hkVk[1] = mf.hkVk[0];
+                chk("旧配置重复键仅首项生效，保留组合和宏不能重复绑定", !mf.DuplicateBinding(1) && mf.DuplicateBinding(2)
+                    && mf.BindingConflict(2, mf.hkVk[0], 0).Length > 0 && mf.BindingConflict(2, HK_TOGGLE_VK, HK_TOGGLE_MOD).Length > 0
+                    && mf.BindingConflict(2, 0xBB, 0).Length > 0, "");
+                mf.hkVk[1] = oldSecond;
                 Control origJoinParent = mf.pJoinPanel.Parent;
                 if (origJoinParent != null) origJoinParent.Controls.Remove(mf.pJoinPanel);
                 mf.pJoinPanel.Visible = true;
@@ -166,14 +315,32 @@ public partial class MainForm
                 chk("自动进服不使用未勾选的收藏", !mf.btnAuto.Enabled && !mf.BuildTargets(3, true), "");
                 mf.SetAllChecks(true);
                 chk("勾选后恢复启动按钮", mf.btnAuto.Enabled && mf.BuildTargets(3, true), "");
+                mf.hotkeysOff = true;
+                mf.UpdateHotkeyLabels(); mf.UpdateStatusPills();
+                bool pausedLabels = !mf.btnAuto.Text.Contains(mf.KeyName(2)) && !mf.btnCross.Text.Contains(mf.KeyName(4))
+                    && !mf.btnTimerVis.Text.Contains(mf.KeyName(7)) && mf.statusPillBar.Find("hk").Text.Contains("暂停");
+                mf.hotkeysOff = false;
+                mf.UpdateHotkeyLabels(); mf.UpdateStatusPills();
+                chk("暂停和恢复热键同步更新进服、准星、倒计时按钮", pausedLabels && mf.btnAuto.Text.Contains(mf.KeyName(2))
+                    && mf.btnCross.Text.Contains(mf.KeyName(4)) && mf.btnTimerVis.Text.Contains(mf.KeyName(7)), "");
                 mf.favList = new string[] { "127.0.0.1:27015|A|", "127.0.0.1:27016|B|" };
                 mf.FillSrvList();
                 mf.serverSearch.Text = "27016";
                 chk("筛选保留隐藏目标与正确行映射", mf.lvSrv.Items.Count == 1 && mf.lvSrv.Items[0] == mf.serverRows[1]
                     && mf.BuildTargets(3, true) && mf.joinSession.Targets[0].EndsWith(":27015") && mf.lblListHint.Text.Contains("隐藏"), "");
                 mf.serverStars.Add("127.0.0.1:27016");
+                chk("服务器列表独立星标与加高行", mf.lvSrv.SmallImageList != null && mf.lvSrv.SmallImageList.ImageSize.Height >= 30
+                    && !mf.serverRows[1].Checked && mf.serverRows[1].ToolTipText.Contains("127.0.0.1:27016"), "");
                 mf.serverSearch.Clear();
                 chk("星标排序不改变查询下标", mf.lvSrv.Items[0] == mf.serverRows[1] && mf.favList[0].Contains("27015"), "");
+                var finalState = new ServerRoundState { RoundsLeft = 0, RoundTimeLeft = 100, ReceivedTicks = System.Diagnostics.Stopwatch.GetTimestamp(), RoundPhase = "回合中" };
+                mf.srvRoundMap["127.0.0.1:27016"] = finalState;
+                mf.serverFilter.SelectedIndex = 5;
+                mf.RefreshSrvRoundCells();
+                chk("最后一局筛选、文案和隐藏勾选目标", mf.lvSrv.Items.Count == 1 && mf.lvSrv.Items[0].SubItems[3].Text.StartsWith("最后一局")
+                    && mf.BuildTargets(3, true) && mf.joinSession.Targets[0].EndsWith(":27015"), "");
+                mf.serverFilter.SelectedIndex = 0;
+                mf.srvRoundMap.Clear();
                 mf.navRail.FitWindow(804);
                 bool transient = mf.navRail.Collapsed && !mf.navRailCollapsed;
                 mf.navRail.FitWindow(1080);
@@ -189,12 +356,59 @@ public partial class MainForm
                 mf.ResetTimerFollow("127.0.0.1:27016");
                 mf.ApplyTimerFollowResult(beforeSwitch, "127.0.0.1:27015");
                 chk("换服后丢弃上次查询结果", mf.GetTimerAutoTargetAddr() == "127.0.0.1:27016", "");
+                mf.srvRoundMap[mf.GetTimerAutoTargetAddr()] = finalState;
+                int priorOffset = mf.timerAutoOffsetSec;
+                mf.timerAutoOffsetSec = -10;
+                finalState.ReceivedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                finalState.RoundPhase = "回合结束"; finalState.RoundTimeLeft = 9;
+                mf.SyncTimerFromServerStatus(true);
+                chk("重启间隔不套用局内负校准，页面、悬浮窗和摘要一致", mf.countdown.RemainingSeconds > 0
+                    && mf.timerOverlay.ActiveLabel == "重启前间隔" && mf.TimerSummary().StartsWith("重启前间隔") && mf.lblTimerState.Text.Contains("重启前间隔"), "");
+                finalState.RoundPhase = "核弹倒计时"; finalState.RoundTimeLeft = 51;
+                mf.SyncTimerFromServerStatus(true);
+                chk("切换阶段后不触发局内时间链", mf.timerOverlay.ActiveLabel == "核弹倒计时" && mf.timerActiveFlash == 0 && mf.countdown.RemainingSeconds > 41, "");
+                mf.HandleHotkey(HK_OFFSET_DOWN);
+                chk("核弹阶段按键更新悬浮数字和临时提示，不改长期校准", mf.timerOverlay.CalibrationText == "校准 -1 秒"
+                    && mf.timerAutoOffsetSec == -10 && mf.countdown.RemainingSeconds == mf.timerOverlay.RemainingSeconds
+                    && mf.countdown.RemainingSeconds <= 50 && mf.countdown.RemainingSeconds >= 48, "");
+                finalState.RoundPhase = "回合中"; finalState.ModeName = "5K"; finalState.RoundTimeLeft = 0;
+                mf.timerAutoOffsetSec = 20;
+                mf.SyncTimerFromServerStatus(true); mf.EvaluateCurrentTimeline();
+                chk("5K 归零调整外观保留等待结局，正校准不增加时间", mf.countdown.RemainingSeconds == 0 && mf.timerActiveLabel == "5K 等待结局", "");
+                mf.timerAutoOffsetSec = priorOffset;
+                mf.srvRoundMap.Clear();
+                mf.ApplyTimerFollowResult(mf.timerFollowVersion, "", TimerAutoSync.Match.Ambiguous);
+                chk("同名歧义清除旧目标、当前服提醒和旧悬浮计时", mf.confirmedFollowAddr == "" && mf.GetTimerAutoTargetAddr() == ""
+                    && mf.timerOverlay.WaitingForSync && mf.timerOverlay.ActiveLabel.Contains("多台") && mf.lblTimerState.Text.Contains("手动选服"), "");
                 mf.ApplyTimerFollowResult(mf.timerFollowVersion, "");
                 chk("找不到昵称时清除旧服时间", mf.GetTimerAutoTargetAddr() == "" && mf.timerOverlay.WaitingForSync
                     && mf.TimerSummary() == "未找到所在服务器", "");
                 mf.timerResolvedAutoAddr = "127.0.0.1:27015";
                 mf.SetGameNickname("");
                 chk("清空昵称后不继续显示以前的跟服结果", mf.NeedsTimerNickname() && mf.timerResolvedAutoAddr.Length == 0, "");
+                mf.SwitchNavPage("cross");
+                mf.crossPresets = CrosshairPreset.CreateDefaultPresets();
+                mf.ApplyCrossPreset(0, true);
+                mf.crossPresets[1].Starred = mf.crossPresets[3].Starred = true;
+                chk("F5 从普通卡切回首个星标，按顺序循环", mf.SelectNextCrossPreset(true) && mf.activeCrossPresetIdx == 1
+                    && mf.SelectNextCrossPreset(true) && mf.activeCrossPresetIdx == 3 && mf.SelectNextCrossPreset(true) && mf.activeCrossPresetIdx == 1, "");
+                var editedPreset = mf.crossPresets[1];
+                mf.overlay.ScalePct = 150; mf.SaveCrossEdit(mf.crossScale);
+                mf.overlay.ScalePct = 200; mf.SaveCrossEdit(mf.crossScale);
+                mf.MoveCrossPreset(1, 2);
+                mf.ApplyCrossPreset(0, true);
+                mf.overlay.ScalePct = 300; mf.SaveCrossEdit();
+                mf.ApplyCrossPreset(2, true);
+                mf.ReplayCrossEdit(false);
+                chk("拖动后各方案独立撤销，连续更改合并", mf.crossPresets[2] == editedPreset && editedPreset.Starred && editedPreset.ScalePct == 100
+                    && mf.overlay.ScalePct == 100 && mf.crossPresets[0].ScalePct == 300, "");
+                mf.ReplayCrossEdit(true);
+                chk("重做恢复最新参数与星标，旧格式默认无星标", mf.overlay.ScalePct == 200 && editedPreset.Starred
+                    && !CrosshairPreset.DeserializePresets("old,0,0,2,9,5,2,1,100,0,0,,16711816,100,1")[0].Starred, "");
+                mf.RememberCardCopy("first"); mf.RememberCardCopy("second"); mf.RememberCardCopy("first");
+                mf.RememberCards = false;
+                mf.RememberCardCopy("hidden");
+                chk("卡片最近使用去重、排序并遵守暂停记录", mf.RecentCards.Count == 2 && mf.RecentCards[0] == "first" && mf.RecentCards[1] == "second", "");
             }
             finally
             {
@@ -225,33 +439,33 @@ public partial class MainForm
                 && cached.GetLiveRemainSec(baseTicks) <= 1060 && cached.GetLiveRemainSec(baseTicks) >= 1058
                 && cached.GetLiveRemainSec(baseTicks + 71 * freq) == -1, "");
             string roundJson1 = "{\"ok\":true,\"server_time\":1796800000,\"servers\":["
-                + "{\"ip\":\"192.0.2.11\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":730,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
-                + "{\"ip\":\"192.0.2.12\",\"port\":27852,\"rounds_left\":3,\"round_time_left\":10,\"round_phase\":\"核弹倒计时\",\"updated_at\":1796800000},"
-                + "{\"ip\":\"192.0.2.13\",\"port\":27235,\"rounds_left\":4,\"round_time_left\":1475,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
-                + "{\"ip\":\"192.0.2.14\",\"port\":27076,\"rounds_left\":-1,\"round_time_left\":-1,\"round_phase\":\"空闲\",\"updated_at\":1796800000}"
+                + "{\"ip\":\"192.0.2.21\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":730,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
+                + "{\"ip\":\"192.0.2.22\",\"port\":27852,\"rounds_left\":3,\"round_time_left\":10,\"round_phase\":\"核弹倒计时\",\"updated_at\":1796800000},"
+                + "{\"ip\":\"192.0.2.23\",\"port\":27235,\"rounds_left\":4,\"round_time_left\":1475,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
+                + "{\"ip\":\"192.0.2.24\",\"port\":27076,\"rounds_left\":-1,\"round_time_left\":-1,\"round_phase\":\"空闲\",\"updated_at\":1796800000}"
                 + "]}";
             var stMap = new Dictionary<string, ServerRoundState>(StringComparer.OrdinalIgnoreCase);
             var rs1 = ServerStatusService.ParseServerStatusJson(roundJson1, baseTicks);
             ServerStatusService.MergeServerRoundStates(stMap, rs1);
             int bk1, bkNuke, bk5k, bkIdle;
-            string c1 = ServerStatusService.FormatRoundCell(stMap["192.0.2.11:27852"], baseTicks, out bk1);
-            string cNuke = ServerStatusService.FormatRoundCell(stMap["192.0.2.12:27852"], baseTicks, out bkNuke);
-            string c5k = ServerStatusService.FormatRoundCell(stMap["192.0.2.13:27235"], baseTicks, out bk5k);
-            string cIdle = ServerStatusService.FormatRoundCell(stMap["192.0.2.14:27076"], baseTicks, out bkIdle);
+            string c1 = ServerStatusService.FormatRoundCell(stMap["192.0.2.21:27852"], baseTicks, out bk1);
+            string cNuke = ServerStatusService.FormatRoundCell(stMap["192.0.2.22:27852"], baseTicks, out bkNuke);
+            string c5k = ServerStatusService.FormatRoundCell(stMap["192.0.2.23:27235"], baseTicks, out bk5k);
+            string cIdle = ServerStatusService.FormatRoundCell(stMap["192.0.2.24:27076"], baseTicks, out bkIdle);
 
             // 命中同一份 15s 边缘缓存时不刷新本地 ReceivedTicks 起点
             var rsSame = ServerStatusService.ParseServerStatusJson(roundJson1, baseTicks + freq * 12);
             ServerStatusService.MergeServerRoundStates(stMap, rsSame);
-            bool sameCacheKept = (stMap["192.0.2.11:27852"].ReceivedTicks == baseTicks);
+            bool sameCacheKept = (stMap["192.0.2.21:27852"].ReceivedTicks == baseTicks);
 
             // 服务端新快照更新倒计时 + 超过 90 秒过期回落
             string roundJsonNext = "{\"ok\":true,\"server_time\":1796800020,\"servers\":["
-                + "{\"ip\":\"192.0.2.11\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":710,\"round_phase\":\"回合中\",\"updated_at\":1796800020}"
+                + "{\"ip\":\"192.0.2.21\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":710,\"round_phase\":\"回合中\",\"updated_at\":1796800020}"
                 + "]}";
             ServerStatusService.MergeServerRoundStates(stMap, ServerStatusService.ParseServerStatusJson(roundJsonNext, baseTicks + freq * 20));
             int bkNext;
-            string cNext = ServerStatusService.FormatRoundCell(stMap["192.0.2.11:27852"], baseTicks + freq * 25, out bkNext);
-            bool staleOk = stMap["192.0.2.11:27852"].GetLiveRemainSec(baseTicks + freq * 120) == -1;
+            string cNext = ServerStatusService.FormatRoundCell(stMap["192.0.2.21:27852"], baseTicks + freq * 25, out bkNext);
+            bool staleOk = stMap["192.0.2.21:27852"].GetLiveRemainSec(baseTicks + freq * 120) == -1;
 
             // 中转站优先 + 中转挂掉自动直连源站 + 双挂汇总报错
             int fbCalls = 0;
@@ -284,7 +498,7 @@ public partial class MainForm
                 && sameCacheKept
                 && cNext == "剩7局 11:45" && bkNext == 1 && staleOk
                 && fbCalls == 1 && fbProxyOk != null && !usedFb1
-                && fbDirectOk != null && usedFb2 && fbDirectOk.ContainsKey("192.0.2.11:27852")
+                && fbDirectOk != null && usedFb2 && fbDirectOk.ContainsKey("192.0.2.21:27852")
                 && fbBothFail == null && fbErr3.Contains("proxy=") && fbErr3.Contains("direct=")
                 && ServerStatusService.SERVER_STATUS_API_URL == "https://rx-tools.pages.dev/api/server-status"
                 && ServerStatusService.SERVER_STATUS_DIRECT_URL == "https://neomio.nigigasaki.live/status.php"
@@ -325,24 +539,34 @@ public partial class MainForm
             }
 
             string[] mockFavs = { "1.1.1.1:27015|一服", "2.2.2.2:27016|二服" };
+            TimerAutoSync.Match exact, partial, missing, result;
             string exactHit = TimerAutoSync.FindServerContainingPlayerName("Daus", mockFavs, delegate(string h, int p)
             {
                 if (h == "1.1.1.1") return new List<string> { "Dauskwn", "Other" };
                 if (h == "2.2.2.2") return new List<string> { "Someone", "daus" };
                 return null;
-            });
+            }, out exact);
             string partHit = TimerAutoSync.FindServerContainingPlayerName("Daus", mockFavs, delegate(string h, int p)
             {
                 if (h == "1.1.1.1") return new List<string> { "Dauskwn" };
                 return new List<string>();
-            });
+            }, out partial);
             string missHit = TimerAutoSync.FindServerContainingPlayerName("Nobody", mockFavs, delegate(string h, int p)
             {
                 return new List<string> { "Alice", "Bob" };
-            });
+            }, out missing);
             chk("自动跟随所在服：精确优先匹配、部分匹配兜底与未命中处理",
-                exactHit == "2.2.2.2:27016" && partHit == "1.1.1.1:27015" && missHit == "",
+                exactHit == "2.2.2.2:27016" && partHit == "1.1.1.1:27015" && missHit == "" && exact == TimerAutoSync.Match.Exact
+                    && partial == TimerAutoSync.Match.Partial && missing == TimerAutoSync.Match.Missing,
                 string.Format("exact={0} part={1} miss={2}", exactHit, partHit, missHit));
+            chk("跨服同名或多处部分匹配不按收藏顺序猜服", TimerAutoSync.FindServerContainingPlayerName("A", mockFavs,
+                delegate { return new List<string> { "a" }; }, out result) == "" && result == TimerAutoSync.Match.Ambiguous
+                && TimerAutoSync.FindServerContainingPlayerName("A", mockFavs, delegate { return new List<string> { "Amy" }; }, out result) == ""
+                && result == TimerAutoSync.Match.Ambiguous, "");
+            TimerAutoSync.FindServerContainingPlayerName("A", mockFavs, delegate { return null; }, out result);
+            chk("玩家列表全部失败和部分无响应均区别于查无此人", result == TimerAutoSync.Match.Unavailable
+                && TimerAutoSync.FindServerContainingPlayerName("A", mockFavs, delegate(string h, int p) { return p == 27015 ? null : new List<string>(); }, out result) == ""
+                && result == TimerAutoSync.Match.Incomplete, "");
         }
     }
 }

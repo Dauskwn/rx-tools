@@ -31,45 +31,38 @@ internal static class TextFile
 
     internal static bool AtomicWriteText(string path, string content)
     {
+        return AtomicWrite(path, delegate(Stream stream)
+        {
+            using (var writer = new StreamWriter(stream, Encoding.UTF8)) writer.Write(content ?? "");
+        });
+    }
+
+    internal static bool AtomicWrite(string path, Action<Stream> write)
+    {
         if (string.IsNullOrEmpty(path)) return false;
-        string tmp = path + ".tmp";
+        string tmp = null;
         try
         {
+            path = Path.GetFullPath(path);
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
 
-            File.WriteAllText(tmp, content ?? "", Encoding.UTF8);
-            if (File.Exists(path))
+            bool replace = File.Exists(path);
+            string candidate = Path.Combine(dir, Path.GetRandomFileName());
+            using (var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                try
-                {
-                    File.Replace(tmp, path, null);
-                    return true;
-                }
-                catch
-                {
-                    File.Copy(tmp, path, true);
-                    return true;
-                }
+                tmp = candidate;
+                write(stream);
             }
-            else
-            {
-                try
-                {
-                    File.Move(tmp, path);
-                    return true;
-                }
-                catch
-                {
-                    File.Copy(tmp, path, true);
-                    return true;
-                }
-            }
+            if (replace) File.Replace(tmp, path, null);
+            else File.Move(tmp, path);
+            tmp = null;
+            return true;
         }
         catch (Exception ex)
         {
-            Native.Log("AtomicWriteText fail (" + path + "): " + ex.Message);
+            Native.Log("AtomicWrite fail (" + path + "): " + ex.Message);
             return false;
         }
         finally

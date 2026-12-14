@@ -20,15 +20,77 @@ internal sealed class JoinSession
     internal long StartedTicks = 0;
     internal long NextPollTicks = 0;
     internal long CooldownUntilTicks = 0;
+    readonly Dictionary<string, long> retryAfter = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+    internal long AttemptTicks { get; private set; }
+    bool centerWasClear;
+    long firstDialogTicks;
+    string firstDialogKind;
+
+    internal bool CanLaunch(string address, long now)
+    {
+        long until;
+        return !retryAfter.TryGetValue(address, out until) || now >= until;
+    }
+
+    internal bool ObserveDialog(string dialog, long sample)
+    {
+        if (!Watching || CooldownUntilTicks == 0 || sample < AttemptTicks) return false;
+        if (dialog == "clear") centerWasClear = true;
+        if (!centerWasClear || (dialog != "full" && dialog != "failed")) { firstDialogKind = null; return false; }
+        long freq = System.Diagnostics.Stopwatch.Frequency;
+        if (dialog != firstDialogKind || sample - firstDialogTicks > 5L * freq)
+        {
+            firstDialogKind = dialog;
+            firstDialogTicks = sample;
+            return false;
+        }
+        return sample - firstDialogTicks >= freq && sample - AttemptTicks >= 4L * freq;
+    }
     internal long CooldownUiTicks = 0;
     internal int Rounds = 0, OkCount = 0, FailCount = 0;
     internal string LastEvent = "";
+    internal enum WaitReason { Slots, Checking, Restart, Outcome, Retry }
+    internal WaitReason Waiting;
+
+    internal string Summary()
+    {
+        if (!Active) return "未启动";
+        if (!Watching) return OcrHoldSend ? "确认加载中" : Typing ? "正在重连" : "连按回车";
+        if (CooldownUntilTicks > 0) return OcrHoldSend ? "确认加载中" : "冷却中";
+        switch (Waiting)
+        {
+            case WaitReason.Checking: return "确认回合中";
+            case WaitReason.Restart: return "等待重启";
+            case WaitReason.Outcome: return "5K 等待结局";
+            case WaitReason.Retry: return "查询重试中";
+            default: return "等待空位";
+        }
+    }
+
+    internal void SetWatchResult(int total, int held, int overtime, int syncing, int bestFree)
+    {
+        Waiting = total > 0 && overtime == total ? WaitReason.Outcome
+            : total > 0 && held == total ? WaitReason.Restart
+            : syncing > 0 && held + syncing == total ? WaitReason.Checking
+            : bestFree < 0 ? WaitReason.Retry : WaitReason.Slots;
+    }
 
     internal int OcrLoadingHits = 0;
-    internal bool OcrHoldSend = false;
+    internal volatile bool OcrHoldSend = false;
+    internal bool CanSend(int generation, IntPtr expected, IntPtr foreground)
+    {
+        return expected != IntPtr.Zero && foreground == expected && !OcrHoldSend
+            && generation == Interlocked.CompareExchange(ref Generation, 0, 0) && Active && !Watching;
+    }
+
+    internal static bool OwnsPaste(string written, uint sequence, string current, uint currentSequence)
+    {
+        return sequence != 0 && sequence == currentSequence && !string.IsNullOrEmpty(written) && written == current;
+    }
     internal string LastOcrScene = "";   // 已看到一次读条，先别再发 connect（等确认）
 
     internal readonly List<string> Targets = new List<string>();
+    internal int TargetVersion { get; private set; }
     internal string CurrentAddress = "";
 
     int targetIndex;
@@ -37,6 +99,14 @@ internal sealed class JoinSession
 
     internal void SetTargets(List<string> next)
     {
+        if (Targets.Count == next.Count)
+        {
+            bool same = true;
+            for (int i = 0; i < next.Count; i++) if (next[i] != Targets[i]) { same = false; break; }
+            if (same) return;
+        }
+        TargetVersion++;
+        if (Watching && CooldownUntilTicks == 0) { Waiting = WaitReason.Slots; LastEvent = ""; }
         Targets.Clear();
         Targets.AddRange(next);
         if (targetIndex >= Targets.Count) targetIndex = 0;
@@ -90,6 +160,7 @@ internal sealed class JoinSession
         OkCount = 0;
         FailCount = 0;
         LastEvent = "";
+        Waiting = WaitReason.Slots;
         SawConfirmFail = false;
         CooldownExtended = false;
         EndOcrChecks = 0;
@@ -119,11 +190,17 @@ internal sealed class JoinSession
         Interlocked.Exchange(ref Claimed, 0);
         NextPollTicks = 0;
         LastEvent = "冷却结束，恢复监听";
+        Waiting = WaitReason.Slots;
     }
 
     internal void BeginCooldown()
     {
-        CooldownUntilTicks = System.Diagnostics.Stopwatch.GetTimestamp() + 35L * System.Diagnostics.Stopwatch.Frequency;
+        AttemptTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        centerWasClear = false;
+        firstDialogKind = null;
+        if (!string.IsNullOrEmpty(CurrentAddress))
+            retryAfter[CurrentAddress] = AttemptTicks + 30L * System.Diagnostics.Stopwatch.Frequency;
+        CooldownUntilTicks = AttemptTicks + 35L * System.Diagnostics.Stopwatch.Frequency;
         CooldownUiTicks = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency;
         CooldownExtended = false;
         EndOcrChecks = 0;

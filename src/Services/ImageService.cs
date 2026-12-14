@@ -71,14 +71,18 @@ internal static class ImageService
                 int dw = Math.Max(1, (int)Math.Round(sw * sc));
                 int dh = Math.Max(1, (int)Math.Round(sh * sc));
                 var bmp = new Bitmap(dw, dh, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-                using (var g = Graphics.FromImage(bmp))
+                try
                 {
-                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                    g.Clear(Color.Transparent);
-                    g.DrawImage(src, 0, 0, dw, dh);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                        g.Clear(Color.Transparent);
+                        g.DrawImage(src, 0, 0, dw, dh);
+                    }
+                    return bmp;
                 }
-                return bmp;
+                catch { bmp.Dispose(); throw; }
             }
         }
         catch { return null; }

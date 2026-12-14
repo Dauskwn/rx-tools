@@ -27,6 +27,7 @@ public partial class MainForm
         tip.SetToolTip(btnHotkeyOff, "暂停后，游戏将接收原来的快捷键。正在运行的进服任务需单独停止。");
         var menu = new ContextMenuStrip(uiComponents);
         menu.Items.Add("热键设置…", null, delegate { ShowHotkeyDialog(); });
+        menu.Items.Add("运行诊断…", null, delegate { ShowDiagnostics(); });
         menu.Items.Add("查看运行日志", null, delegate { OpenLocalLog(); });
         menu.Items.Add("打开数据目录", null, delegate { OpenDataFolder(); });
         btnToolMenu.Click += delegate { menu.Show(btnToolMenu, new Point(btnToolMenu.Width, btnToolMenu.Height), ToolStripDropDownDirection.BelowLeft); };
@@ -84,10 +85,9 @@ public partial class MainForm
         cross.Text = overlay.Visible ? "准星：已开启" : "准星：已关闭";
         cross.DotColor = overlay.Visible ? ThemePalette.Success : ThemePalette.TextMuted;
         var join = statusPillBar.Find("join");
-        bool cooling = joinSession.Watching && joinSession.CooldownUntilTicks > 0;
-        join.Text = !joinSession.Active ? "进服：未启动" : cooling ? "进服：冷却中" : joinSession.Watching
-            ? "进服：等待空位" : joinSession.Typing ? "进服：正在重连" : "进服：连按回车";
-        join.DotColor = !joinSession.Active ? ThemePalette.TextMuted : cooling ? ThemePalette.Warning : ThemePalette.Success;
+        bool waiting = joinSession.OcrHoldSend || (joinSession.Watching && (joinSession.CooldownUntilTicks > 0 || joinSession.Waiting != JoinSession.WaitReason.Slots));
+        join.Text = "进服：" + joinSession.Summary();
+        join.DotColor = !joinSession.Active ? ThemePalette.TextMuted : waiting ? ThemePalette.Warning : ThemePalette.Success;
         var timer = statusPillBar.Find("timer");
         timer.Text = "倒计时：" + TimerSummary();
         bool live = timerAutoSync ? HasLiveTime() : countdown.Running && !countdown.Paused;
@@ -95,7 +95,7 @@ public partial class MainForm
             : timerAutoSync || countdown.Paused ? ThemePalette.Warning : ThemePalette.TextMuted;
         var hk = statusPillBar.Find("hk");
         bool ok = HotkeysOk();
-        hk.Text = hotkeysOff ? "热键：已暂停" : ok ? "热键：正常" : "热键：部分冲突";
+        hk.Text = hotkeysOff ? "热键：已暂停" : !ok ? "热键：需检查" : hotkeysGameOnly ? "热键：仅游戏" : "热键：正常";
         hk.DotColor = hotkeysOff ? ThemePalette.Warning : ok ? ThemePalette.Success : ThemePalette.Danger;
         var theme = statusPillBar.Find("theme");
         theme.Text = themeMode == 0 ? (IsDark ? "跟随系统（深色）" : "跟随系统（浅色）") : themeMode == 1 ? "夜间深色" : "护眼浅色";
@@ -104,7 +104,7 @@ public partial class MainForm
         SetNavActivity("timer", live);
         SetNavActivity("join", joinSession.Active);
         SetNavActivity("macros", CountActiveMacros() > 0);
-        btnCross.Text = (overlay.Visible ? "关闭准星 (" : "开启准星 (") + KeyName(4) + ")";
+        btnCross.Text = (overlay.Visible ? "关闭准星" : "开启准星") + ActionKey(4);
         statusPillBar.Invalidate();
     }
 
@@ -139,8 +139,9 @@ public partial class MainForm
         statusPillBar.Pills.Add(new StatusPillBar.Pill
         {
             Key = "theme", Text = "护眼浅色", DotColor = ThemePalette.Accent, RightAlign = true,
-            Tooltip = "选择界面主题",
-            OnClick = delegate { ShowThemeMenu(); }
+            Tooltip = "左键切换浅色 / 深色，右键选择主题或跟随系统",
+            OnClick = delegate { themeMode = IsDark ? 2 : 1; ApplyTheme(); SyncSettingsPageUi(); SaveSettings(); },
+            OnRightClick = ShowThemeMenu
         });
     }
 }

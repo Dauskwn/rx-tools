@@ -73,16 +73,17 @@ internal sealed class OcrService
         Bitmap target = bmp;
         try
         {
-            int nw = w, nh = h;
-            if (scale > 1)
+            // OCR 引擎限制同时适用于全图和每个放大裁片。原图保留给局部复读。
+            int limit = Math.Min(3200, (int)OcrEngine.MaxImageDimension);
+            double ratio = Math.Min(Math.Max(1, scale), (double)limit / Math.Max(w, h));
+            int nw = Math.Max(1, (int)Math.Round(w * ratio)), nh = Math.Max(1, (int)Math.Round(h * ratio));
+            if (nw != w || nh != h)
             {
-                nw = Math.Max(1, w * scale);
-                nh = Math.Max(1, h * nw / w);
                 scaledOwned = new Bitmap(nw, nh, PixelFormat.Format32bppArgb);
                 using (var g = Graphics.FromImage(scaledOwned))
                 {
                     g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                    g.DrawImage(bmp, 0, 0, nw, nh);
+                    g.DrawImage(bmp, new Rectangle(0, 0, nw, nh), 0, 0, w, h, GraphicsUnit.Pixel);
                 }
                 target = scaledOwned;
             }
@@ -247,8 +248,123 @@ internal sealed class OcrService
         catch (Exception ex) { Native.LogWarn("OcrCroppedRegion", ex); return null; }
     }
 
-    internal string OcrScene(out string lastOcrRaw)
+    static string DialogText(string text)
     {
+        return Regex.Replace(text ?? "", @"[\s\p{P}\p{S}]", "").ToUpperInvariant();
+    }
+
+    const string CapacityHint = @"已满|人满|人数满|满员|满服|满人|空位|人数上限|人数已达|SERVER(?:IS)?FULL|NO(?:FREE|AVAILABLE|PLAYER|SLOTS)";
+
+    internal static bool IsFullDialog(string text)
+    {
+        string flat = DialogText(text);
+        if (Regex.IsMatch(flat, @"加载|连接中|正在连接|LOADING|CONNECTING|未满|没满|未达|尚未|并非|NOTFULL|封禁|密码|BANNED|PASSWORD|超时|TIMEOUT")) return false;
+        // 标题与按钮限定弹窗范围。完整拒连码允许只辨认出一个按钮。
+        Match header = Regex.Match(flat, @"^(?:DISCONNECTEDBY)?(?:S[2Z]C?)?CONN?REJ?ECT");
+        bool strong = header.Success;
+        if (!strong) header = Regex.Match(flat, @"^DISCONNECTED(?:BYS[2Z][C0ON]{1,5}REJ?EC?T)?");
+        if (!header.Success) return false;
+        Match buttons = Regex.Match(flat, @"(?:COPY(?:关闭|CLOSE)|关闭COPY|COPY|关闭|CLOSE)$");
+        if (!buttons.Success || buttons.Index <= header.Length) return false;
+        bool both = buttons.Value.Contains("COPY") && buttons.Value != "COPY";
+        if (!strong && !both) return false;
+
+        string reason = flat.Substring(header.Length, buttons.Index - header.Length);
+        const string subject = @"^(?:当前|本)?(?:服务器|此服务器|本服)?(?:玩家)?";
+        const string capacity = @"(?:人数?已满|人数满了?|已满员?|满员|满服|(?:没有|无)(?:可用的?)?空位|人数已达到?上限|已达到?人数上限)";
+        const string later = @"(?:请?稍后(?:再试|重试))?$";
+        if (Regex.IsMatch(reason, subject + capacity + later)) return true;
+        if (Regex.IsMatch(reason, @"^(?:THE)?(?:SERVER(?:IS)?FULL|NO(?:FREE|AVAILABLE)?(?:PLAYER)?SLOTS(?:AVAILABLE)?)(?:PLEASETRYAGAINLATER)?$")) return true;
+        // 正文严重残缺或实拍中「满」误读为「腐」时，标题和两个按钮都必须可靠。
+        return strong && both && Regex.IsMatch(reason, @"^(?:服务器人数?已腐请稍后再试|满人|人满|满了|满请稍后再试)$");
+    }
+
+    internal static bool IsRetryFailure(string text)
+    {
+        // 连接失败标题可能漏读。只有正文明确表示重试已结束，且能确认是弹窗才算。
+        string flat = DialogText(text);
+        const string reason = @"CONNECTIONFAILEDAFTER[1-9][0-9]?RETR(?:Y|IES)";
+        return Regex.IsMatch(flat, "^CONNECTIONFAILED" + reason + "(?:COPY|关闭|CLOSE|COPY关闭|COPYCLOSE|关闭COPY)$")
+            || Regex.IsMatch(flat, "^" + reason + "(?:COPY关闭|COPYCLOSE|关闭COPY)$");
+    }
+
+    internal static Rectangle DialogRegion(int w, int h, bool wide)
+    {
+        // Source 弹窗可能保持约 380×100 像素，也可能按游戏 UI 比例放大。
+        // 同时考虑两种情况；超宽屏不随横向分辨率无限扩张。
+        int basis = Math.Min(h, (int)Math.Round(w * .75));
+        int width = Math.Min(w, Math.Max(wide ? 820 : 460, (int)Math.Round(basis * (wide ? .78 : .43))));
+        int height = Math.Min(h, Math.Max(wide ? 224 : 130, (int)Math.Round(basis * (wide ? .22 : .12))));
+        return new Rectangle((w-width)/2, (h-height)/2, width, height);
+    }
+
+    // 在标题和正文之间横向探测深色面板两边。只有左右对称、宽度合理时才按其尺寸归一化。
+    static int PanelEdge(Bitmap bmp, int direction)
+    {
+        int x = bmp.Width / 2, y = bmp.Height / 2;
+        if (y + 2 >= bmp.Height) return 0;
+        int bg = bmp.GetPixel(x, y).G, outside = 0;
+        for (int dx = 96; dx < Math.Min(x, 660); dx++)
+        {
+            int at = x + dx * direction;
+            if (Math.Abs(bmp.GetPixel(at, y).G - bg) > 12 && Math.Abs(bmp.GetPixel(at, y+2).G - bg) > 12)
+            {
+                if (++outside >= 4) return dx - 3;
+            }
+            else outside = 0;
+        }
+        return 0;
+    }
+
+    internal static int PanelWidth(Bitmap bmp)
+    {
+        int l = PanelEdge(bmp, -1), r = PanelEdge(bmp, 1);
+        return l > 0 && r > 0 && Math.Abs(l-r) <= 8 ? l+r-1 : 0;
+    }
+
+    string ReadDialog(Bitmap bmp, int width, bool retry, bool taller = false)
+    {
+        if (width == 0)
+        {
+            var region = DialogRegion(bmp.Width, bmp.Height, retry);
+            using (var part = bmp.Clone(region, bmp.PixelFormat))
+                return OcrBitmapText(part, retry ? 4 : 3);
+        }
+        int w = Math.Min(bmp.Width, width + width / 10), h = Math.Min(bmp.Height, (int)Math.Round(width * (taller ? .38 : .32)));
+        var crop = new Rectangle((bmp.Width-w)/2, (bmp.Height-h)/2,w,h);
+        int target = retry ? 4 : 3;
+        using (var normalized = new Bitmap(418*target,(taller ? 144 : 122)*target,PixelFormat.Format32bppArgb))
+        {
+            using (var g = Graphics.FromImage(normalized))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(bmp, new Rectangle(0,0,normalized.Width,normalized.Height), crop, GraphicsUnit.Pixel);
+            }
+            return OcrBitmapText(normalized, 1);
+        }
+    }
+
+    internal static bool DarkDialogCenter(Bitmap bmp)
+    {
+        int dark = 0;
+        for (int y = -3; y <= 3; y++)
+            for (int x = -8; x <= 8; x++)
+            {
+                Color c = bmp.GetPixel(bmp.Width / 2 + x * Math.Min(16, bmp.Width / 100), bmp.Height / 2 + y * Math.Min(8, bmp.Height / 100));
+                if (Math.Max(c.R, Math.Max(c.G, c.B)) <= 85) dark++;
+            }
+        return dark >= 85; // 17×7 个采样点，允许标题、按钮和亮字
+    }
+
+    internal static bool NeedsDialogRetry(string scene, string center)
+    {
+        if (IsFullDialog(center) || IsRetryFailure(center)) return false;
+        return scene == "modal_full" || Regex.IsMatch(DialogText(center), "DISCONNECTED|REJECT|CONNECTIONFAILED|RETRIES|稍后再试|" + CapacityHint);
+    }
+
+    internal string OcrScene(out string lastOcrRaw, out string dialog)
+    {
+        dialog = "unknown";
         lastOcrRaw = "";
         IntPtr gw = Native.FindGameWindow();
         if (gw == IntPtr.Zero) return "nogame";
@@ -269,13 +385,45 @@ internal sealed class OcrService
                 return "fail";
             }
 
-            // 以前统一缩到 1280 宽，1080p 下左侧那行灰字会被缩糊
+            return ReadFrame(fullBmp, out lastOcrRaw, out dialog);
+        }
+    }
+
+    internal string ReadFrame(Bitmap fullBmp, out string lastOcrRaw, out string dialog)
+    {
+            lastOcrRaw = "";
+            dialog = "unknown";
             int scale = fullBmp.Width >= 1280 ? 1 : 1280 / Math.Max(1, fullBmp.Width);
             string text = OcrBitmapText(fullBmp, Math.Max(1, scale));
             if (text == null) return "fail";
             lastOcrRaw = text;
 
             string scene = ClassifyOcrText(text);
+            string flat = Regex.Replace(text, @"\s+", "");
+            bool busy = Regex.IsMatch(flat, "加载|连接服务器|Connecting|Loading|Sendingclientinfo", RegexOptions.IgnoreCase);
+            bool dark = DarkDialogCenter(fullBmp);
+            if (!dark && !Regex.IsMatch(DialogText(text), "DISCONNECTED|REJECT|CONNECTIONFAILED|RETRIES|稍后再试|" + CapacityHint)
+                && (scene == "menu" || scene == "list" || scene == "connecting" || scene == "other"))
+                dialog = "clear";
+            if (dark && !busy && scene != "console" && scene != "loading_plugin")
+            {
+                int panel = PanelWidth(fullBmp);
+                string center = ReadDialog(fullBmp, panel, false);
+                // 同一帧只补读小区域，不能把两档倍率当成两帧确认。
+                if (NeedsDialogRetry(scene, center))
+                    center = ReadDialog(fullBmp, panel, true, Regex.IsMatch(DialogText(center), "CONNECTIONFAILED|RETRIES"));
+                bool failed = IsRetryFailure(center);
+                if (failed || IsFullDialog(center))
+                {
+                    string bandText = OcrCroppedRegion(fullBmp, .02, .32, .46, .22, 3);
+                    if (bandText == null) return scene;
+                    string left = ClassifyOcrText(bandText);
+                    if (left == "loading_plugin" || left == "loading" || left == "connecting") return left;
+                    lastOcrRaw = center;
+                    dialog = failed ? "failed" : "full";
+                    return failed ? "modal_failed" : "modal_full";
+                }
+            }
             if (scene != "blank" && scene != "other" && scene != "connecting") return scene;
 
             // 读条界面左侧那行「正在加载插件中…」字小又灰，单独裁左中条带放大 3 倍再认
@@ -290,7 +438,7 @@ internal sealed class OcrService
                 }
             }
 
-            // 中央「Disconnected by SRC_CONREJECT / 服务器已满」小弹窗单独裁 2 倍放大识别
+            // 宽区域只作原有冷却判断，不作为提前恢复依据。
             string mid = OcrCroppedRegion(fullBmp, 0.22, 0.28, 0.56, 0.44, 2);
             if (!string.IsNullOrEmpty(mid))
             {
@@ -302,6 +450,5 @@ internal sealed class OcrService
                 }
             }
             return scene;
-        }
     }
 }

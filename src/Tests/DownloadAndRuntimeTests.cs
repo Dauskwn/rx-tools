@@ -125,7 +125,7 @@ public partial class MainForm
 
         using (var strip = new CrosshairPresetStrip())
         {
-            strip.Size = new Size(498, 74);
+            strip.Size = new Size(498, 136);
             strip.Presets = cpDefaults;
             var rc0 = strip.GetCardRect(0);
             var rc3 = strip.GetCardRect(3);
@@ -133,6 +133,16 @@ public partial class MainForm
                 strip.HitTest(new Point(rc0.X + 4, rc0.Y + 4)) == 0
                 && strip.HitTest(new Point(rc3.X + 4, rc3.Y + 4)) == 3
                 && Native.WM_RX_WAKE == 0x8001, "");
+            var many = CrosshairPreset.CreateDefaultPresets();
+            for (int i = 4; i < CrosshairPreset.Limit; i++)
+                many.Add(new CrosshairPreset { Name = CrosshairPreset.UniqueName(many, "导入") });
+            strip.Presets = CrosshairPreset.DeserializePresets(CrosshairPreset.SerializePresets(many));
+            strip.RefreshRange(23);
+            var endCard = strip.GetCardRect(23);
+            chk("准星滚动到最后一个方案并正确命中", strip.Presets.Count == 24 && strip.Presets[23].Name == "导入 20"
+                && !endCard.IsEmpty && strip.HitTest(new Point(endCard.X + 5, endCard.Y + 5)) == 23 && strip.GetCardRect(0).IsEmpty, "");
+            strip.RefreshRange(0);
+            chk("切回首个准星时滚动归位", strip.HitTest(new Point(5, 5)) == 0, "");
         }
         Func<string, bool> invalidJson = delegate(string text)
         {

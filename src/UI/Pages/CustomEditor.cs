@@ -260,7 +260,7 @@ internal sealed class CustomEditor
             string nt, nb;
             if (imageDialog.ShowCustomImageDialog("", "", "", false, out nt, out nb))
             {
-                if (!cardStore.Append(nt, nb)) { toast.ShowText("保存失败，请检查目录权限"); return; }
+                if (!cardStore.Append(nt, nb)) { toast.ShowText(imageDialog.SaveFailureMessage(nb)); return; }
                 rebuildList();
                 list.SelectedIndex = list.Items.Count - 1;
                 hostForm.UpdateNavBadges();
@@ -342,7 +342,7 @@ internal sealed class CustomEditor
             string nt, nb;
             if (imageDialog.ShowCustomImageDialog(tTitle.Text.Trim(), cardStore[i].Body, out nt, out nb))
             {
-                if (!cardStore.Update(i, nt, nb)) { toast.ShowText("保存失败，请检查目录权限"); return; }
+                if (!cardStore.Update(i, nt, nb)) { toast.ShowText(imageDialog.SaveFailureMessage(nb)); return; }
                 currentEditIdx = -1;
                 rebuildList();
                 list.SelectedIndex = i;
@@ -366,7 +366,7 @@ internal sealed class CustomEditor
         {
             int i = list.SelectedIndex;
             if (editingImageRow && i >= 0 && i < cardStore.Count)
-                hostForm.CopyCustomEntry(cardStore[i].Title, cardStore[i].Body, false);
+                hostForm.CopyCustomEntry(cardStore[i].Title, cardStore[i].Body, false, cardStore[i].Id);
             else
                 hostForm.CopyToClipboard(tTitle.Text, tText.Text);
         };

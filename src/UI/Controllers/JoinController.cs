@@ -119,31 +119,58 @@ public partial class MainForm
         RefreshUi(true);
     }
 
-    // 停止挤服后收尾：剪贴板里如果还是我们写的 connect，就还原成玩家原来的内容（没有就清空）
+    string lastPasteText;
+    uint lastPasteSequence, pasteStartSequence;
+
+    bool PrepareJoinPaste(string command)
+    {
+        try
+        {
+            uint before = Native.GetClipboardSequenceNumber();
+            if (before != (lastPasteSequence == 0 ? pasteStartSequence : lastPasteSequence))
+            {
+                StopActiveJoin("剪贴板已有新内容，已停止自动粘贴", "stop: clipboard changed");
+                return false;
+            }
+            if (lastPasteSequence == 0)
+            {
+                savedClipboardText = Clipboard.GetText();
+                if (string.IsNullOrEmpty(savedClipboardText) && (Clipboard.ContainsImage() || Clipboard.ContainsFileDropList()))
+                {
+                    StopActiveJoin("剪贴板有图片或文件，请先保存再使用自动粘贴", "stop: non-text clipboard");
+                    return false;
+                }
+                if (before != Native.GetClipboardSequenceNumber()) return false;
+            }
+            if (lastPasteText == command && lastPasteSequence != 0)
+                return JoinSession.OwnsPaste(command, lastPasteSequence, Clipboard.GetText(), Native.GetClipboardSequenceNumber());
+            Clipboard.SetDataObject(command, true, 0, 0);
+            lastPasteText = command;
+            lastPasteSequence = Native.GetClipboardSequenceNumber();
+            return JoinSession.OwnsPaste(command, lastPasteSequence, Clipboard.GetText(), Native.GetClipboardSequenceNumber());
+        }
+        catch (Exception) { return false; }
+    }
+
+    // 只认本次实际写入的那一份，玩家后来复制的相同命令也要保留。
     void RestoreClipboardAfterStop()
     {
         try
         {
-            string cur = "";
-            try { if (Clipboard.ContainsText()) cur = Clipboard.GetText(); } catch { }
-            bool ours = cur != null && cur.StartsWith("connect ", StringComparison.OrdinalIgnoreCase) && cur.Length < 120;
-            if (!ours)
-            {
-                // 玩家自己复制了新内容，不动它
-                return;
-            }
+            if (lastPasteSequence == 0 || lastPasteSequence != Native.GetClipboardSequenceNumber()) return;
+            if (!JoinSession.OwnsPaste(lastPasteText, lastPasteSequence, Clipboard.GetText(), Native.GetClipboardSequenceNumber())) return;
             if (!string.IsNullOrEmpty(savedClipboardText))
             {
-                if (TrySetClipboardText(savedClipboardText)) Native.Log("clipboard: restored original");
-                else { try { Clipboard.Clear(); } catch { } }
+                Clipboard.SetDataObject(savedClipboardText, true, 0, 0);
+                Native.Log("clipboard: restored original");
             }
             else
             {
                 try { Clipboard.Clear(); Native.Log("clipboard: cleared connect residue"); } catch { }
             }
-            savedClipboardText = null;
         }
         catch (Exception ex) { Native.Log("clipboard restore EX: " + ex.Message); }
+        finally { savedClipboardText = lastPasteText = null; lastPasteSequence = 0; }
     }
 
     void ToggleStart()
@@ -164,7 +191,7 @@ public partial class MainForm
             joinSession.StartTap();
 
             UpdateStartButton();
-            toast.ShowText("已开启连按回车：请保持游戏在前台并保留满员弹窗，按 " + KeyName(2) + " 可随时停止");
+            toast.ShowText("已开启连按回车：请保持游戏在前台并保留满员弹窗，" + JoinStopHint());
             Native.Log("start: mode=tap");
             RefreshUi(true);
             return;
@@ -175,6 +202,8 @@ public partial class MainForm
         if (m == 3)
         {
             joinSession.StartWatch();
+            foreach (var watch in lastRoundWatches.Values) watch.ResetQueries();
+            if (joinAlerts.Wait) RefreshServerStatusAsync(false);
 
             savedClipboardText = null;
 
@@ -187,17 +216,9 @@ public partial class MainForm
             return;
         }
 
-        savedClipboardText = null;
-        try
-        {
-            if (Clipboard.ContainsText())
-            {
-                string curClip = Clipboard.GetText();
-                if (!string.IsNullOrEmpty(curClip) && !curClip.StartsWith("connect ", StringComparison.OrdinalIgnoreCase))
-                    savedClipboardText = curClip;
-            }
-        }
-        catch { }
+        savedClipboardText = lastPasteText = null;
+        lastPasteSequence = 0;
+        pasteStartSequence = Native.GetClipboardSequenceNumber();
 
         joinSession.StartTyping();
 
@@ -331,6 +352,62 @@ public partial class MainForm
         }
     }
 
+    JoinAlerts joinAlerts = new JoinAlerts();
+    readonly Dictionary<string, LastRoundWatch> lastRoundWatches = new Dictionary<string, LastRoundWatch>(StringComparer.OrdinalIgnoreCase);
+
+    LastRoundWatch WatchFor(string address)
+    {
+        LastRoundWatch watch;
+        if (!lastRoundWatches.TryGetValue(address, out watch)) lastRoundWatches[address] = watch = new LastRoundWatch();
+        return watch;
+    }
+
+    bool IsLastRound(string addr)
+    {
+        ServerRoundState state;
+        return srvRoundMap.TryGetValue(addr, out state) && state.RoundsLeft == 0 && state.Fresh(System.Diagnostics.Stopwatch.GetTimestamp());
+    }
+
+    bool HoldLastRound(string addr)
+    {
+        ServerRoundState state;
+        return joinAlerts.Wait && srvRoundMap.TryGetValue(addr, out state)
+            && WatchFor(addr).Hold(state, System.Diagnostics.Stopwatch.GetTimestamp(), joinAlerts);
+    }
+
+    void TickLastRoundAlerts()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var starts = new List<string>();
+        var ends = new List<string>();
+        string target = null;
+        foreach (ListViewItem row in serverRows)
+        {
+            string addr = (string)row.Tag;
+            ServerRoundState state;
+            if (!srvRoundMap.TryGetValue(addr, out state)) continue;
+            bool selected = joinAlerts.Scope == 0 ? serverStars.Contains(addr) : joinAlerts.Scope == 1 ? row.Checked
+                : joinAlerts.Scope == 3;
+            int notice = WatchFor(addr).Notice(state, now, joinAlerts, selected);
+            if (notice == 0) continue;
+            if (target == null || (notice != 1 && ends.Count == 0)) target = addr;
+            string label = GetTimerServerShortLabel(addr);
+            if (label.Length > 20) label = label.Substring(0, 19) + "…";
+            if (notice == 1) starts.Add(label);
+            else ends.Add(label + "（" + TimeSpan.FromSeconds(state.GetLiveRemainSec(now)).ToString(@"mm\:ss") + "）");
+        }
+        if (starts.Count + ends.Count == 0) return;
+        Func<List<string>, string> names = delegate(List<string> list) {
+            return list.Count <= 2 ? string.Join("、", list) : list[0] + " 等 " + list.Count + " 台";
+        };
+        var messages = new List<string>();
+        if (ends.Count > 0) messages.Add("最后一局倒计时：" + names(ends));
+        if (starts.Count > 0) messages.Add(names(starts) + " 已进入最后一局");
+        if (joinAlerts.Desktop) ShowRoundPopup(string.Join(" · ", messages), target);
+        else toast.ShowText(string.Join(" · ", messages));
+        JoinAlerts.Play(paths.Root, joinAlerts.RoundSound, true);
+    }
+
     void StartSlotWatchRound()
     {
         if (!joinSession.Active || !joinSession.Watching || isClosing) return;
@@ -341,12 +418,14 @@ public partial class MainForm
         }
 
         string[] snap = joinSession.Targets.ToArray();
+        int targetVersion = joinSession.TargetVersion;
         int myGen = Interlocked.CompareExchange(ref joinSession.Generation, 0, 0);
         int pollMs = JoinSession.SlotPollMsFromIndex(slotPollIdx);
         long freq = System.Diagnostics.Stopwatch.Frequency;
 
         joinSession.Rounds++;
         int bestFree = -1;
+        int held = 0, syncing = 0, unknown = 0, overtime = 0;
         joinSession.NextPollTicks = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(pollMs * (freq / 1000.0));
         Interlocked.Exchange(ref joinSession.InFlight, snap.Length);
 
@@ -415,9 +494,29 @@ public partial class MainForm
                         UpdateSrvRow(fi);
                     }
 
-                    if (ok && JoinSession.IsSlotAvailable(players, maxPlayers, minFree) && joinSession.CooldownUntilTicks <= 0)
+                    bool awaiting = false;
+                    if (joinAlerts.Wait)
                     {
-                        if (Interlocked.CompareExchange(ref joinSession.Claimed, 1, 0) == 0)
+                        ServerRoundState state;
+                        srvRoundMap.TryGetValue(addr, out state);
+                        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                        WatchFor(addr).ObserveQuery(state, now, ok && maxPlayers > 0);
+                        if (state == null || !state.Fresh(now) || state.RoundsLeft < 0)
+                        {
+                            awaiting = srvStatusBusy != 0 && now - joinSession.StartedTicks < 8L * freq;
+                            if (awaiting) syncing++; else unknown++;
+                        }
+                    }
+                    if (HoldLastRound(addr))
+                    {
+                        held++;
+                        if (srvRoundMap[addr].WaitingForOutcome(System.Diagnostics.Stopwatch.GetTimestamp())) overtime++;
+                    }
+                    else if (!awaiting && ok && JoinSession.IsSlotAvailable(players, maxPlayers, minFree) && joinSession.CooldownUntilTicks <= 0)
+                    {
+                        if (!joinSession.CanLaunch(addr, System.Diagnostics.Stopwatch.GetTimestamp()))
+                            joinSession.LastEvent = "同服 30 秒保护中，继续监测空位";
+                        else if (Interlocked.CompareExchange(ref joinSession.Claimed, 1, 0) == 0)
                         {
                             ExecuteSlotTrigger(addr, alias, players, maxPlayers);
                             return;
@@ -426,12 +525,21 @@ public partial class MainForm
 
                     if (pending == 0)
                     {
+                        if (targetVersion != joinSession.TargetVersion) return;
+                        if (joinSession.CooldownUntilTicks <= 0)
+                            joinSession.SetWatchResult(joinSession.Targets.Count, held, overtime, syncing, bestFree);
                         if (bestFree >= 0) lastServerRefresh = DateTime.Now.ToString("HH:mm:ss");
                         if (srvSortCol >= 0 || serverFilter.SelectedIndex >= 3 || serverSearch.TextLength > 0) FilterServers();
-                        if (joinSession.CooldownUntilTicks <= 0 && bestFree < minFree)
+                        if (joinSession.CooldownUntilTicks <= 0 && syncing > 0)
+                            joinSession.LastEvent = "正在确认 " + syncing + " 台服务器的回合状态…";
+                        else if (joinSession.CooldownUntilTicks <= 0 && held > 0)
+                            joinSession.LastEvent = (overtime == held ? held + " 台 5K 计时归零，等待结局" : held + " 台处于最后一局尾声，暂缓连接") + (held < snap.Length ? " · 其余继续监测" : "");
+                        else if (joinSession.CooldownUntilTicks <= 0 && bestFree < minFree)
                             joinSession.LastEvent = bestFree < 0 ? "本轮未取得人数，正在重试"
                                 : bestFree == 0 ? "有响应的服务器均已满员"
                                 : string.Format("最多剩 {0} 个空位，需至少 {1} 个", bestFree, minFree);
+                        if (unknown > 0 && joinSession.CooldownUntilTicks <= 0 && bestFree < minFree)
+                            joinSession.LastEvent += " · " + unknown + " 台回合未知，按空位判断";
                         UpdateJoinHint();
                     }
                 });
@@ -444,7 +552,6 @@ public partial class MainForm
         string label = string.IsNullOrEmpty(alias) ? addr : (alias + " (" + addr + ")");
         joinSession.CurrentAddress = addr;
         RefreshActiveTargetRowHighlight();
-        try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
 
         bool launched = false;
         string uri = JoinSession.BuildSteamGmodConnectUri(addr);
@@ -473,6 +580,7 @@ public partial class MainForm
             return;
         }
 
+        JoinAlerts.Play(paths.Root, joinAlerts.ConnectSound, false);
         ResetTimerFollow(addr);
         if (timerAutoSync && IsTimerAutoFollowMode()) SyncTimerFromServerStatus(true);
         string hitSummary = label + " " + players + "/" + maxPlayers + " [Steam]";
@@ -485,9 +593,10 @@ public partial class MainForm
         else
         {
             joinSession.BeginCooldown();
+            TriggerOcrCheckAsync(); // 立即采集本轮基线，不依赖上轮结果
 
             Native.Log("slotwatch: triggered + 35s cooldown -> " + addr);
-            toast.ShowText("已请求连接：" + hitSummary + "（35 秒内不会重复连接）");
+            toast.ShowText("已请求连接：" + hitSummary + "（同服保护 30 秒）");
             UpdateJoinHint();
             RefreshUi(true);
         }
@@ -498,17 +607,21 @@ public partial class MainForm
         if (Interlocked.CompareExchange(ref ocrBusy, 1, 0) != 0) return;
         joinSession.TapOcrAt = DateTime.Now;
         int generation = joinSession.Generation;
+        long attempt = joinSession.AttemptTicks;
         Task.Run(delegate
         {
             string scene = "fail";
             string lastOcrRaw = "";
-            try { scene = ocrService.OcrScene(out lastOcrRaw); }
-            catch (Exception ex) { Native.LogWarn("OcrScene", ex); scene = "fail"; }
+            long sample = System.Diagnostics.Stopwatch.GetTimestamp();
+            string dialog = "unknown";
+            try { scene = ocrService.OcrScene(out lastOcrRaw, out dialog); }
+            catch (Exception ex) { Native.LogWarn("OcrScene", ex); scene = "fail"; dialog = "unknown"; }
             finally { Interlocked.Exchange(ref ocrBusy, 0); }
 
             SafeBeginInvoke(delegate
             {
-                if (!joinSession.Active || generation != joinSession.Generation) return;
+                if (!joinSession.Active || generation != joinSession.Generation || (!joinSession.Watching && chkOcr != null && !chkOcr.Checked)) return;
+                if (joinSession.Watching && (attempt != joinSession.AttemptTicks || joinSession.CooldownUntilTicks == 0)) return;
                 if (scene != joinSession.LastOcrScene) { joinSession.LastOcrScene = scene; Native.Log("enter-mode: ocr scene=" + scene); }
                 if (scene != lastOcrRawScene && Environment.GetEnvironmentVariable("RX_OCR_DUMP") == "1")
                 {
@@ -542,6 +655,7 @@ public partial class MainForm
                 }
                 if (scene == "loading" || scene == "connecting")
                 {
+                    if (joinSession.Watching) joinSession.ObserveDialog(dialog, sample);
                     joinSession.OcrLoadingHits = 0;
                     if (joinSession.Watching)
                     {
@@ -561,7 +675,18 @@ public partial class MainForm
                 joinSession.OcrLoadingHits = 0;
                 joinSession.OcrHoldSend = false;
 
-                if (joinSession.Watching && (scene == "modal_full" || scene == "menu" || scene == "list"))
+                if (joinSession.Watching && joinSession.ObserveDialog(dialog, sample))
+                {
+                    joinSession.ResumeWatch();
+                    joinSession.LastEvent = dialog == "failed" ? "连接失败，恢复监测服务器状态" : "已确认满员，恢复监测（同服保护 30 秒）";
+                    Native.Log("slotwatch: fresh " + dialog + " dialog confirmed twice, resume polling");
+                    RefreshActiveTargetRowHighlight();
+                    UpdateJoinHint();
+                    RefreshUi(true);
+                    return;
+                }
+
+                if (joinSession.Watching && (scene == "modal_full" || scene == "modal_failed" || scene == "menu" || scene == "list"))
                 {
                     joinSession.SawConfirmFail = true;
                     joinSession.OcrBlockedReason = "";
@@ -593,7 +718,7 @@ public partial class MainForm
                         if (chkOcr != null) chkOcr.Checked = false;
                         SaveSettings();
                         Native.Log("enter-mode: ocr disabled automatically");
-                        toast.ShowText("连续三次识别失败，已关闭自动停止。按 " + KeyName(2) + " 手动停止重连。");
+                        toast.ShowText("连续三次识别失败，已关闭自动停止。" + JoinStopHint());
                     }
                 }
                 else joinSession.TapOcrFail = 0;
@@ -619,16 +744,18 @@ public partial class MainForm
             }
             else if (!joinSession.Typing)
             {
-                if ((DateTime.Now - lastEnter).TotalMilliseconds >= IntervalMs)
+                if (!joinSession.OcrHoldSend && (DateTime.Now - lastEnter).TotalMilliseconds >= IntervalMs)
                 {
+                    IntPtr game = Native.GetForegroundWindow();
+                    int generation = joinSession.Generation;
                     string fgOld = Native.ForegroundProcess();
-                    if (Array.IndexOf(GameProcs, fgOld) >= 0 && Interlocked.CompareExchange(ref pasteBusy, 1, 0) == 0)
+                    if (Array.IndexOf(GameProcs, fgOld) >= 0 && game == Native.GetForegroundWindow() && Interlocked.CompareExchange(ref pasteBusy, 1, 0) == 0)
                     {
                         lastEnter = DateTime.Now;
                         sent++;
                         ThreadPool.QueueUserWorkItem(delegate
                         {
-                            try { Native.PressEnter(); }
+                            try { if (joinSession.CanSend(generation, game, Native.GetForegroundWindow())) Native.PressEnter(); }
                             catch { }
                             finally { Interlocked.Exchange(ref pasteBusy, 0); }
                         });
@@ -637,8 +764,10 @@ public partial class MainForm
             }
             else if (!joinSession.OcrHoldSend && (DateTime.Now - lastEnter).TotalMilliseconds >= IntervalMs)
             {
+                IntPtr game = Native.GetForegroundWindow();
+                int generation = joinSession.Generation;
                 string fg = Native.ForegroundProcess();
-                if (Array.IndexOf(GameProcs, fg) >= 0)
+                if (Array.IndexOf(GameProcs, fg) >= 0 && game == Native.GetForegroundWindow())
                 {
                     string addr2 = joinSession.NextTarget();
                     if (addr2.Length > 0)
@@ -647,8 +776,10 @@ public partial class MainForm
 
                         if (Interlocked.CompareExchange(ref pasteBusy, 1, 0) == 0)
                         {
-                            if (TrySetClipboardText("connect " + addr2))
+                            string command = "connect " + addr2;
+                            if (PrepareJoinPaste(command))
                             {
+                                uint sequence = lastPasteSequence;
                                 sent++;
                                 Native.Log("paste: connect " + addr2);
                                 RefreshActiveTargetRowHighlight();
@@ -656,9 +787,10 @@ public partial class MainForm
                                 {
                                     try
                                     {
+                                        if (!joinSession.CanSend(generation, game, Native.GetForegroundWindow()) || Native.GetClipboardSequenceNumber() != sequence) return;
                                         Native.PressCtrlV();
                                         Thread.Sleep(24);
-                                        Native.PressEnter();
+                                        if (joinSession.CanSend(generation, game, Native.GetForegroundWindow()) && Native.GetClipboardSequenceNumber() == sequence) Native.PressEnter();
                                     }
                                     catch { }
                                     finally { Interlocked.Exchange(ref pasteBusy, 0); }
@@ -667,7 +799,7 @@ public partial class MainForm
                             else
                             {
                                 Interlocked.Exchange(ref pasteBusy, 0);
-                                Native.Log("paste skip: clipboard locked for " + addr2);
+                                Native.Log("paste skipped: clipboard unavailable or changed");
                             }
                         }
                     }

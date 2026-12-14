@@ -80,7 +80,8 @@ public partial class MainForm
             dlg.MaximizeBox = false;
             dlg.MinimizeBox = false;
             dlg.StartPosition = FormStartPosition.CenterParent;
-            dlg.ClientSize = new Size(376, 250);
+            dlg.AutoScaleMode = AutoScaleMode.None;
+            dlg.ClientSize = new Size(376, 288);
             dlg.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
 
             var lbFont = new Label { Text = "字号：", AutoSize = false };
@@ -101,7 +102,7 @@ public partial class MainForm
             cmbCol.SetBounds(246, 17, 110, 26);
             dlg.Controls.Add(cmbCol);
 
-            var lbAnc = new Label { Text = "屏幕位置：", AutoSize = false };
+            var lbAnc = new Label { Text = "位置：", AutoSize = false };
             lbAnc.SetBounds(18, 60, 72, 22);
             dlg.Controls.Add(lbAnc);
 
@@ -127,16 +128,34 @@ public partial class MainForm
             nY.SetBounds(254, 97, 102, 26);
             dlg.Controls.Add(nY);
 
-            var chkCard = new CheckBox { Text = "开启胶囊背板（半透明深色底 + 底部进度条）", Checked = timerUseCard };
+            var chkCard = new CheckBox { Text = "胶囊背板（半透明深色背景和底部进度条）", Checked = timerUseCard };
             chkCard.SetBounds(18, 140, 340, 24);
             dlg.Controls.Add(chkCard);
 
+            var display = new ThemedComboBox { Left = 90, Top = 176, Width = 266 };
+            var devices = new List<string> { "" };
+            display.Items.Add("跟随游戏（未启动时用主屏）");
+            foreach (var screen in Screen.AllScreens)
+            {
+                devices.Add(screen.DeviceName);
+                display.Items.Add(screen.DeviceName.Replace(@"\\.\DISPLAY", "屏幕 ") + (screen.Primary ? " · 主屏" : "")
+                    + " · " + screen.Bounds.Width + " × " + screen.Bounds.Height);
+            }
+            if (!devices.Contains(timerScreen))
+            {
+                devices.Add(timerScreen);
+                display.Items.Add("原屏幕未连接 · 暂时跟随游戏");
+            }
+            display.SelectedIndex = devices.IndexOf(timerScreen);
+            dlg.Controls.Add(new Label { Text = "显示器：", Left = 18, Top = 179, Width = 72 });
+            dlg.Controls.Add(display);
+
             var btnReset = new Button { Text = "重置位置", FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
-            btnReset.SetBounds(18, 194, 96, 32);
+            btnReset.SetBounds(18, 232, 96, 32);
             dlg.Controls.Add(btnReset);
 
             var btnOk = new Button { Text = "完成", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
-            btnOk.SetBounds(268, 194, 88, 32);
+            btnOk.SetBounds(268, 232, 88, 32);
             dlg.Controls.Add(btnOk);
             dlg.AcceptButton = btnOk;
 
@@ -147,6 +166,7 @@ public partial class MainForm
                 timerFontSize = (int)nFont.Value;
                 if (cmbCol.SelectedIndex >= 0) timerColorIdx = cmbCol.SelectedIndex;
                 if (cmbAnc.SelectedIndex >= 0) timerAnchorIdx = cmbAnc.SelectedIndex;
+                if (display.SelectedIndex >= 0) timerScreen = devices[display.SelectedIndex];
                 timerOffX = (int)nX.Value;
                 timerOffY = (int)nY.Value;
                 timerUseCard = chkCard.Checked;
@@ -159,6 +179,7 @@ public partial class MainForm
             nFont.ValueChanged += delegate { applyLive(true); };
             cmbCol.SelectedIndexChanged += delegate { applyLive(false); };
             cmbAnc.SelectedIndexChanged += delegate { applyLive(true); };
+            display.SelectedIndexChanged += delegate { applyLive(true); };
             nX.ValueChanged += delegate { applyLive(true); };
             nY.ValueChanged += delegate { applyLive(true); };
             chkCard.CheckedChanged += delegate { applyLive(true); };
@@ -166,6 +187,7 @@ public partial class MainForm
             {
                 init = true;
                 cmbAnc.SelectedIndex = 1;
+                display.SelectedIndex = 0;
                 nX.Value = 0;
                 nY.Value = 24;
                 init = false;
@@ -173,8 +195,7 @@ public partial class MainForm
             };
 
             init = false;
-            ApplyThemeToNode(dlg);
-            try { Native.SetDarkTitleBar(dlg.Handle, IsDark); } catch { }
+            ThemeDialog(dlg);
             dlg.ShowDialog(this);
         }
     }

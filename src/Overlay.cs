@@ -9,11 +9,60 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
+// 值类型让方案复制、撤销和编辑草稿不共享可变对象。0 表示沿用基础参数。
+internal struct CrossDetails
+{
+    internal int DotColor, DotOpacity, DotShape, EdgeColor, EdgeOpacity;
+    internal int VerticalLength, VerticalGap, HiddenArms, Radius, RingWidth;
+
+    internal string Encode()
+    {
+        if (Equals(default(CrossDetails))) return "";
+        return string.Join(":", new int[] { 1, DotColor, DotOpacity, DotShape, EdgeColor, EdgeOpacity,
+            VerticalLength, VerticalGap, HiddenArms, Radius, RingWidth });
+    }
+
+    internal static CrossDetails Decode(string text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length > 160) return new CrossDetails();
+        string[] parts = text.Split(':');
+        int[] max = { 1, 16777216, 100, 2, 16777216, 100, 40, 31, 15, 70, 6 };
+        int[] v = new int[max.Length];
+        if (parts.Length < v.Length || parts[0] != "1") return new CrossDetails();
+        for (int i = 1; i < v.Length; i++)
+            if (!int.TryParse(parts[i], out v[i]) || v[i] < 0 || v[i] > max[i]) return new CrossDetails();
+        return new CrossDetails { DotColor = v[1], DotOpacity = v[2], DotShape = v[3], EdgeColor = v[4], EdgeOpacity = v[5],
+            VerticalLength = v[6], VerticalGap = v[7], HiddenArms = v[8], Radius = v[9], RingWidth = v[10] };
+    }
+}
+
 public class Overlay : Form
 {
+    internal CrossDetails Details;
     public static readonly Color[] Palette = { Color.Lime, Color.Cyan, Color.DeepSkyBlue, Color.Yellow, Color.OrangeRed, Color.White };
-    public static readonly string[] ColorNames = { "荧光绿", "青色", "天蓝", "亮黄", "橙红", "纯白" };
-    public static readonly string[] Styles = { "十字(带缺口)", "完整十字", "圆点", "V 形", "同心圆", "T 形" };
+    public static readonly string[] ColorNames = { "荧光绿", "青色", "天蓝", "亮黄", "橙红", "纯白", "自定义 RGB" };
+    public static readonly string[] Styles = { "十字(带缺口)", "完整十字", "圆点", "V 形", "同心圆", "T 形", "像素点", "圆环", "圆环十字" };
+    public int CustomRgb = 0xff0088;
+    public int ScalePct = 100;
+    public bool ScaleStroke = true;
+    internal int ScaledStrokeWidth { get { return ScaleStroke ? Scaled(Thickness) : Thickness; } }
+    internal int Scaled(int value)
+    {
+        return value <= 0 ? 0 : Math.Max(1, (value * Math.Max(50, Math.Min(500, ScalePct)) + 50) / 100);
+    }
+    internal int CanvasSide
+    {
+        get
+        {
+            if (CustomImage != null) return 240;
+            int extent = Math.Max(Scaled(Length) + Scaled(Gap), Scaled(Details.Radius));
+            extent = Math.Max(extent, Scaled(VerticalLength) + Scaled(VerticalGap));
+            return Math.Max(240, 2 * (extent + 32));
+        }
+    }
+    int VerticalLength { get { return Details.VerticalLength == 0 ? Length : Details.VerticalLength; } }
+    int VerticalGap { get { return Details.VerticalGap == 0 ? Gap : Details.VerticalGap - 1; } }
+    int colorIndex;
 
     public Color HairColor = Color.Lime;
     public int Thickness = 2, Length = 9, Gap = 5, DotSize = 2;
@@ -61,21 +110,19 @@ public class Overlay : Form
     {
         get
         {
-            for (int i = 0; i < Palette.Length; i++)
-                if (Palette[i].ToArgb() == HairColor.ToArgb()) return i;
-            return 0;
+            return colorIndex;
         }
         set
         {
-            int idx = ((value % Palette.Length) + Palette.Length) % Palette.Length;
-            HairColor = Palette[idx];
+            colorIndex = Math.Max(0, Math.Min(value, Palette.Length));
+            HairColor = colorIndex == Palette.Length ? Color.FromArgb(CustomRgb | unchecked((int)0xff000000)) : Palette[colorIndex];
             RedrawLayered();
         }
     }
 
     public void CycleColor()
     {
-        ColorIndex = ColorIndex + 1;
+        ColorIndex = (ColorIndex + 1) % ColorNames.Length;
     }
 
     public void CycleStyle()
@@ -104,10 +151,9 @@ public class Overlay : Form
         try
         {
             Rectangle scr = Native.GetTargetScreenBounds();
-            lastLeft = scr.X + (scr.Width - Width) / 2 + ClampOffset(OffsetX);
-            lastTop = scr.Y + (scr.Height - Height) / 2 + ClampOffset(OffsetY);
-            int w = Math.Max(32, Width);
-            int h = Math.Max(32, Height);
+            int w = CanvasSide, h = w;
+            lastLeft = scr.X + (scr.Width - w) / 2 + ClampOffset(OffsetX);
+            lastTop = scr.Y + (scr.Height - h) / 2 + ClampOffset(OffsetY);
             using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
             {
                 using (var g = Graphics.FromImage(bmp))
@@ -135,8 +181,6 @@ public class Overlay : Form
 
     public void DrawCrosshair(Graphics g, float cx, float cy)
     {
-        float g0 = Gap, len = Length;
-
         if (CustomImage != null)
         {
             float side = Math.Max(8f, Math.Min(232f, (Length + Gap) * 2f));
@@ -157,47 +201,76 @@ public class Overlay : Form
             return;
         }
 
-        float drawCx = cx, drawCy = cy;
-        if (Thickness % 2 == 1) { drawCx += 0.5f; drawCy += 0.5f; }
-
-        int ow = Math.Max(0, Math.Min(2, OutlineWidth));
+        int stroke = ScaledStrokeWidth;
+        int ow = ScaleStroke ? Scaled(OutlineWidth) : OutlineWidth;
+        int dot = ScaleStroke ? Scaled(DotSize) : DotSize;
+        int gap = Scaled(Gap), length = Scaled(Length);
+        int x = (int)Math.Floor(cx), y = (int)Math.Floor(cy);
         if (ow > 0)
         {
-            DrawVectorPass(g, drawCx, drawCy, g0, len, Color.FromArgb(205, 10, 14, 20), Thickness + ow * 2, ow);
+            int edge = Details.EdgeColor == 0 ? 0x0a0e14 : Details.EdgeColor - 1;
+            int alpha = Details.EdgeOpacity == 0 ? 205 : (Details.EdgeOpacity * 255 + 50) / 100;
+            DrawVectorPass(g, x, y, gap, length, Color.FromArgb(alpha, Color.FromArgb(edge)), stroke, dot, ow);
         }
-        DrawVectorPass(g, drawCx, drawCy, g0, len, HairColor, Thickness, 0);
+        DrawVectorPass(g, x, y, gap, length, HairColor, stroke, dot, 0);
     }
 
-    void DrawVectorPass(Graphics g, float cx, float cy, float g0, float len, Color col, float penW, float pad)
+    void DrawVectorPass(Graphics g, int cx, int cy, int g0, int len, Color col, int stroke, int dot, int pad)
     {
+        int penW = stroke + pad * 2;
         var oldSm = g.SmoothingMode;
-        bool useAA = (StyleIndex == 2 || StyleIndex == 3 || StyleIndex == 4);
+        bool useAA = (StyleIndex == 2 || StyleIndex == 3 || StyleIndex == 4 || StyleIndex == 7 || StyleIndex == 8);
         g.SmoothingMode = useAA ? SmoothingMode.AntiAlias : SmoothingMode.None;
+        Color point = col;
+        if (pad == 0)
+        {
+            if (Details.DotColor != 0) point = Color.FromArgb(255, Color.FromArgb(Details.DotColor - 1));
+            if (Details.DotOpacity > 0) point = Color.FromArgb((Details.DotOpacity * 255 + 50) / 100, point);
+        }
 
         using (var pen = new Pen(col, penW))
         using (var brush = new SolidBrush(col))
+        using (var pointBrush = new SolidBrush(point))
         {
             switch (StyleIndex)
             {
-                case 0:
-                    g.DrawLine(pen, cx - g0 - len - pad, cy, cx - g0 + pad, cy);
-                    g.DrawLine(pen, cx + g0 - pad, cy, cx + g0 + len + pad, cy);
-                    g.DrawLine(pen, cx, cy - g0 - len - pad, cx, cy - g0 + pad);
-                    g.DrawLine(pen, cx, cy + g0 - pad, cx, cy + g0 + len + pad);
-                    if (DotSize > 0)
+                case 7:
+                case 8:
+                {
+                    int radius = Details.Radius > 0 ? Scaled(Details.Radius) : StyleIndex == 7 ? len + g0 : Math.Max(1, g0);
+                    if (Details.RingWidth > 0) pen.Width = (ScaleStroke ? Scaled(Details.RingWidth) : Details.RingWidth) + pad * 2;
+                    float x = cx - ((stroke & 1) == 0 ? 0.5f : 0f), y = cy - ((stroke & 1) == 0 ? 0.5f : 0f);
+                    g.DrawEllipse(pen, x - radius, y - radius, radius * 2, radius * 2);
+                    if (StyleIndex == 8)
                     {
-                        float d = DotSize + pad * 2f;
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.FillEllipse(brush, cx - d / 2f, cy - d / 2f, d, d);
+                        g.SmoothingMode = SmoothingMode.None;
+                        goto case 0;
                     }
+                    if (dot > 0) DrawCenterPoint(g, pointBrush, cx, cy, stroke, dot + 2 * pad, true);
                     break;
+                }
+                case 0:
                 case 1:
-                    g.DrawLine(pen, cx - g0 - len - pad, cy, cx + g0 + len + pad, cy);
-                    g.DrawLine(pen, cx, cy - g0 - len - pad, cx, cy + g0 + len + pad);
+                case 5:
+                {
+                    // 奇数线宽以中心像素为轴，偶数线宽以像素边界为轴。矩形的右下端不包含在内。
+                    int odd = stroke & 1, radius = g0 + len + pad;
+                    int start = StyleIndex == 1 || g0 == 0 ? 0 : g0 + odd - pad;
+                    int arm = radius + odd - start;
+                    int left = cx - penW / 2, top = cy - penW / 2;
+                    int hidden = Details.HiddenArms;
+                    if ((hidden & 1) == 0) g.FillRectangle(brush, cx - radius, top, arm, penW);
+                    if ((hidden & 2) == 0) g.FillRectangle(brush, cx + start, top, arm, penW);
+                    int vg = Scaled(VerticalGap), vr = vg + Scaled(VerticalLength) + pad;
+                    int vs = StyleIndex == 1 || vg == 0 ? 0 : vg + odd - pad;
+                    if (StyleIndex != 5 && (hidden & 4) == 0) g.FillRectangle(brush, left, cy - vr, penW, vr + odd - vs);
+                    if ((hidden & 8) == 0) g.FillRectangle(brush, left, cy + vs, penW, vr + odd - vs);
+                    if (dot > 0 && StyleIndex != 1) DrawCenterPoint(g, pointBrush, cx, cy, stroke, dot + pad * 2, false);
                     break;
+                }
                 case 2:
                 {
-                    float r = Math.Max(2.5f, (DotSize > 0 ? DotSize : Thickness) * 1.6f) + pad;
+                    float r = Math.Max(2.5f, (DotSize > 0 ? DotSize : Thickness) * 1.6f) * (ScaleStroke ? ScalePct / 100f : 1f) + pad;
                     g.FillEllipse(brush, cx - r, cy - r, r * 2f, r * 2f);
                     break;
                 }
@@ -221,10 +294,9 @@ public class Overlay : Form
                     pen.StartCap = pad > 0 ? LineCap.Square : LineCap.Flat;
                     pen.EndCap = pad > 0 ? LineCap.Square : LineCap.Flat;
                     g.DrawLines(pen, pts);
-                    if (DotSize > 0)
+                    if (dot > 0)
                     {
-                        float d = DotSize + pad * 2f;
-                        g.FillEllipse(brush, cx - d / 2f, cy - d / 2f, d, d);
+                        DrawCenterPoint(g, pointBrush, cx, cy, 1, dot + pad * 2, true);
                     }
                     break;
                 }
@@ -232,33 +304,61 @@ public class Overlay : Form
                 {
                     float rOut = len + g0;
                     float rIn = Math.Max(3.5f, rOut * 0.45f);
-                    float tw = Math.Max(1f, Thickness * 0.6f) + pad * 2f;
+                    float tw = Math.Max(1f, stroke * 0.6f) + pad * 2f;
                     using (var thinPen = new Pen(col, tw))
                     {
                         g.DrawEllipse(thinPen, cx - rOut, cy - rOut, rOut * 2f, rOut * 2f);
                         g.DrawEllipse(thinPen, cx - rIn, cy - rIn, rIn * 2f, rIn * 2f);
                     }
-                    if (DotSize > 0)
+                    if (dot > 0)
                     {
-                        float d = DotSize + pad * 2f;
-                        g.FillEllipse(brush, cx - d / 2f, cy - d / 2f, d, d);
+                        DrawCenterPoint(g, pointBrush, cx, cy, 1, dot + pad * 2, true);
                     }
                     break;
                 }
-                case 5:
-                    g.DrawLine(pen, cx - g0 - len - pad, cy, cx - g0 + pad, cy);
-                    g.DrawLine(pen, cx + g0 - pad, cy, cx + g0 + len + pad, cy);
-                    g.DrawLine(pen, cx, cy + g0 - pad, cx, cy + g0 + len + pad);
-                    if (DotSize > 0)
-                    {
-                        float d = DotSize + pad * 2f;
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.FillEllipse(brush, cx - d / 2f, cy - d / 2f, d, d);
-                    }
+                case 6:
+                {
+                    int side = (dot > 0 ? dot : ScaleStroke ? Scaled(1) : 1) + pad * 2;
+                    g.FillRectangle(brush, cx - side / 2, cy - side / 2, side, side);
                     break;
+                }
             }
         }
         g.SmoothingMode = oldSm;
+    }
+
+    void DrawCenterPoint(Graphics g, SolidBrush brush, int cx, int cy, int stroke, int side, bool round)
+    {
+        int odd = stroke & 1;
+        if (Details.DotShape == 2 || (Details.DotShape == 0 && round))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float r = (side + 1 - odd) / 2f;
+            g.FillEllipse(brush, cx - r, cy - r, side, side);
+            return;
+        }
+        g.SmoothingMode = SmoothingMode.None;
+        int dx = cx - side / 2, dy = cy - side / 2;
+        if ((side & 1) == odd) { g.FillRectangle(brush, dx, dy, side, side); return; }
+        // 点与线宽奇偶不一致，半像素边缘均分，四角各占四分之一。
+        dx -= 1 - odd; dy -= 1 - odd;
+        Color col = brush.Color;
+        using (var edge = new SolidBrush(Color.FromArgb((col.A + 1) / 2, col)))
+        using (var corner = new SolidBrush(Color.FromArgb((col.A + 2) / 4, col)))
+        {
+            if (side > 1)
+            {
+                g.FillRectangle(brush, dx + 1, dy + 1, side - 1, side - 1);
+                g.FillRectangle(edge, dx + 1, dy, side - 1, 1);
+                g.FillRectangle(edge, dx + 1, dy + side, side - 1, 1);
+                g.FillRectangle(edge, dx, dy + 1, 1, side - 1);
+                g.FillRectangle(edge, dx + side, dy + 1, 1, side - 1);
+            }
+            g.FillRectangle(corner, dx, dy, 1, 1);
+            g.FillRectangle(corner, dx + side, dy, 1, 1);
+            g.FillRectangle(corner, dx, dy + side, 1, 1);
+            g.FillRectangle(corner, dx + side, dy + side, 1, 1);
+        }
     }
 
     /// <summary>
@@ -268,11 +368,22 @@ public class Overlay : Form
     /// </summary>
     public static Bitmap PrepareCrosshairImage(string path)
     {
-        Bitmap src = null;
+        try
+        {
+            CrosshairImages.CheckPath(path);
+            using (var stream = new System.IO.MemoryStream(ImageService.ReadLocalImage(path)))
+            using (var image = ImageService.OpenCardImage(stream))
+                return PrepareCrosshairImage(image);
+        }
+        catch { return null; }
+    }
+
+    internal static Bitmap PrepareCrosshairImage(Image src)
+    {
         Bitmap work = null;
         try
         {
-            src = new Bitmap(path);
+            ImageService.CheckImageDimensions(src.Width, src.Height);
             int nw = src.Width, nh = src.Height;
             if (nw > 256 || nh > 256)
             {
@@ -287,9 +398,6 @@ public class Overlay : Form
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.DrawImage(src, 0, 0, nw, nh);
             }
-            src.Dispose();
-            src = null;
-
             var rect = new Rectangle(0, 0, nw, nh);
             BitmapData bd = work.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
             try
@@ -340,7 +448,6 @@ public class Overlay : Form
         catch { return null; }
         finally
         {
-            if (src != null) try { src.Dispose(); } catch { }
             if (work != null) try { work.Dispose(); } catch { }
         }
     }
@@ -373,6 +480,22 @@ public class CountdownOverlay : Form
     public int FontSize = 28;
     public int ActiveColorIndex = 0;
     public int AnchorIndex = 1;
+    internal string DisplayDevice = "";
+    Rectangle lastDisplay;
+
+    Rectangle DisplayBounds()
+    {
+        if (DisplayDevice.Length != 0)
+            foreach (var screen in Screen.AllScreens)
+                if (screen.DeviceName == DisplayDevice) return screen.Bounds;
+        return Native.GetTargetScreenBounds();
+    }
+
+    internal void RefreshDisplay()
+    {
+        if (lastDisplay != DisplayBounds()) RedrawLayered();
+        Native.MakeTopmost(Handle);
+    }
     public int OffsetX = 0;
     public int OffsetY = 24;
     public int TotalSeconds = 1080;
@@ -384,6 +507,9 @@ public class CountdownOverlay : Form
     public string ActiveLabel = "";
     public bool ShowEventPreview = false;
     public string EventPreviewText = "";
+    internal string CalibrationText = "";
+    internal bool ReserveCalibration;
+    int calibrationHeight;
 
     Font cachedFont;
     int cachedFontSize = -1;
@@ -493,6 +619,14 @@ public class CountdownOverlay : Form
 
         int w = digitW;
         int h = padTop + digitH + padBot;
+        calibrationHeight = 0;
+        if (ReserveCalibration)
+        {
+            Size slot = TextRenderer.MeasureText("校准 +120 秒", EnsurePreviewFont(), new Size(2000, 1000), TextFormatFlags.NoPadding);
+            calibrationHeight = slot.Height + 3;
+            w = Math.Max(w, slot.Width + padX * 2 + 8);
+            h += calibrationHeight;
+        }
         cachedLabelH = 0;
         if (!string.IsNullOrEmpty(ActiveLabel))
         {
@@ -513,12 +647,21 @@ public class CountdownOverlay : Form
         lastW = w;
         lastH = h;
 
-        Rectangle scr = Native.GetTargetScreenBounds();
+        lastDisplay = DisplayBounds();
+        // 校准区域向上扩展，保持已有的游戏计时对齐位置。
+        int shift = AnchorIndex == 3 || AnchorIndex == 4 ? 0 : calibrationHeight;
+        Point location = AnchorLocation(lastDisplay, w, h, AnchorIndex, OffsetX, OffsetY - shift);
+        lastX = location.X;
+        lastY = location.Y;
+    }
+
+    internal static Point AnchorLocation(Rectangle scr, int w, int h, int anchor, int dx, int dy)
+    {
         int sw = scr.Width;
         int sh = scr.Height;
         int margin = 20;
         int bx, by;
-        switch (AnchorIndex)
+        switch (anchor)
         {
             case 0: bx = scr.X + margin; by = scr.Y + margin; break;
             case 2: bx = scr.X + sw - w - margin; by = scr.Y + margin; break;
@@ -527,8 +670,8 @@ public class CountdownOverlay : Form
             case 5: bx = scr.X + (sw - w) / 2; by = scr.Y + sh / 2 + 24; break;
             default: bx = scr.X + (sw - w) / 2; by = scr.Y + margin; break;
         }
-        lastX = bx + OffsetX;
-        lastY = by + OffsetY;
+        return new Point(Math.Max(scr.Left, Math.Min(scr.Right - w, bx + dx)),
+                         Math.Max(scr.Top, Math.Min(scr.Bottom - h, by + dy)));
     }
 
     public void ApplyBoundsAndTopmost()
@@ -588,7 +731,8 @@ public class CountdownOverlay : Form
 
                     if (UseCardStyle)
                     {
-                        var cardRect = new Rectangle(1, 1, w - 3, h - 3);
+                        int topInset = string.IsNullOrEmpty(CalibrationText) ? calibrationHeight : 0;
+                        var cardRect = new Rectangle(1, 1 + topInset, w - 3, h - 3 - topInset);
                         using (var bg = new SolidBrush(Color.FromArgb(182, 13, 18, 28)))
                             Native.FillRoundedRect(g, bg, cardRect, 11);
                         using (var border = new Pen(Color.FromArgb(108, baseFg.R, baseFg.G, baseFg.B), 1.2f))
@@ -624,6 +768,10 @@ public class CountdownOverlay : Form
                         sf.FormatFlags = StringFormatFlags.NoWrap;
 
                         bool hasPreview = ShowEventPreview && !string.IsNullOrEmpty(EventPreviewText);
+                        if (calibrationHeight > 0 && !string.IsNullOrEmpty(CalibrationText))
+                            DrawSmoothOutlinedText(g, CalibrationText, EnsurePreviewFont(), Color.White, outline,
+                                new RectangleF(4, padTop, w - 8, calibrationHeight), sf);
+                        padTop += calibrationHeight;
                         int botMargin = UseCardStyle ? 10 : 2;
                         if (!string.IsNullOrEmpty(ActiveLabel))
                         {
@@ -674,9 +822,22 @@ public class CountdownOverlay : Form
 
 public class CrosshairPreset
 {
+    public const int Limit = 24;
+    public static string UniqueName(List<CrosshairPreset> list, string name)
+    {
+        string root = string.IsNullOrWhiteSpace(name) ? "新方案" : name.Trim();
+        string candidate = root;
+        int n = 2;
+        while (list.Exists(delegate(CrosshairPreset p) { return string.Equals(p.Name, candidate, StringComparison.OrdinalIgnoreCase); }))
+            candidate = root + " " + n++;
+        return candidate;
+    }
     public string Name = "新方案";
     public int StyleIndex = 0;
     public int ColorIndex = 0;
+    public int Rgb = 0xff0088;
+    public int ScalePct = 100;
+    public bool ScaleStroke = true;
     public int Thickness = 2;
     public int Length = 9;
     public int Gap = 5;
@@ -687,12 +848,22 @@ public class CrosshairPreset
     public int OffsetY = 0;
     public string CustomImagePath = "";
 
+    public bool Starred;
+    internal CrossDetails Details;
+
     public CrosshairPreset Clone()
     {
-        var p = new CrosshairPreset();
-        p.Name = Name;
+        return (CrosshairPreset)MemberwiseClone();
+    }
+
+    internal void CopyAppearanceTo(CrosshairPreset p)
+    {
+        p.Details = Details;
         p.StyleIndex = StyleIndex;
         p.ColorIndex = ColorIndex;
+        p.Rgb = Rgb;
+        p.ScalePct = ScalePct;
+        p.ScaleStroke = ScaleStroke;
         p.Thickness = Thickness;
         p.Length = Length;
         p.Gap = Gap;
@@ -702,7 +873,6 @@ public class CrosshairPreset
         p.OffsetX = OffsetX;
         p.OffsetY = OffsetY;
         p.CustomImagePath = CustomImagePath ?? "";
-        return p;
     }
 
     public void ClampFields()
@@ -710,9 +880,11 @@ public class CrosshairPreset
         Name = string.IsNullOrEmpty(Name) ? "新方案" : Name.Trim();
         if (Name.Length == 0) Name = "新方案";
         StyleIndex = Math.Max(0, Math.Min(Overlay.Styles.Length - 1, StyleIndex));
-        ColorIndex = Math.Max(0, Math.Min(Overlay.Palette.Length - 1, ColorIndex));
+        ColorIndex = Math.Max(0, Math.Min(Overlay.Palette.Length, ColorIndex));
+        Rgb &= 0xffffff;
+        ScalePct = Math.Max(50, Math.Min(500, ScalePct));
         Thickness = Math.Max(1, Math.Min(6, Thickness));
-        Length = Math.Max(3, Math.Min(40, Length));
+        Length = Math.Max(1, Math.Min(40, Length));
         Gap = Math.Max(0, Math.Min(30, Gap));
         DotSize = Math.Max(0, Math.Min(8, DotSize));
         OutlineWidth = Math.Max(0, Math.Min(2, OutlineWidth));
@@ -729,7 +901,11 @@ public class CrosshairPreset
         if (o != null)
         {
             p.StyleIndex = o.StyleIndex;
+            p.Details = o.Details;
             p.ColorIndex = o.ColorIndex;
+            p.Rgb = o.CustomRgb;
+            p.ScalePct = o.ScalePct;
+            p.ScaleStroke = o.ScaleStroke;
             p.Thickness = o.Thickness;
             p.Length = o.Length;
             p.Gap = o.Gap;
@@ -749,6 +925,10 @@ public class CrosshairPreset
         if (o == null) return;
         ClampFields();
         o.StyleIndex = StyleIndex;
+        o.Details = Details;
+        o.ScalePct = ScalePct;
+        o.ScaleStroke = ScaleStroke;
+        if (ColorIndex == Overlay.Palette.Length) o.CustomRgb = Rgb;
         o.ColorIndex = ColorIndex;
         o.Thickness = Thickness;
         o.Length = Length;
@@ -765,7 +945,10 @@ public class CrosshairPreset
         if (o == null) return false;
         ClampFields();
         return StyleIndex == o.StyleIndex
+            && Details.Equals(o.Details)
+            && ScalePct == o.ScalePct && ScaleStroke == o.ScaleStroke
             && ColorIndex == o.ColorIndex
+            && (ColorIndex != Overlay.Palette.Length || Rgb == o.CustomRgb)
             && Thickness == o.Thickness
             && Length == o.Length
             && Gap == o.Gap
@@ -814,7 +997,7 @@ public class CrosshairPreset
     {
         if (list == null || list.Count == 0) return "";
         var sb = new StringBuilder();
-        int cap = Math.Min(6, list.Count);
+        int cap = Math.Min(Limit, list.Count);
         for (int i = 0; i < cap; i++)
         {
             CrosshairPreset p = list[i];
@@ -832,7 +1015,11 @@ public class CrosshairPreset
               .Append(p.OpacityPct).Append(',')
               .Append(p.OffsetX).Append(',')
               .Append(p.OffsetY).Append(',')
-              .Append(Uri.EscapeDataString(p.CustomImagePath ?? ""));
+              .Append(Uri.EscapeDataString(p.CustomImagePath ?? "")).Append(',').Append(p.Rgb)
+              .Append(',').Append(p.ScalePct).Append(',').Append(p.ScaleStroke ? 1 : 0)
+              .Append(',').Append(p.Starred ? 1 : 0);
+            string detail = p.Details.Encode();
+            if (detail.Length > 0) sb.Append(',').Append(detail);
         }
         return sb.ToString();
     }
@@ -843,7 +1030,7 @@ public class CrosshairPreset
         if (!string.IsNullOrEmpty(raw))
         {
             string[] items = raw.Split(';');
-            for (int i = 0; i < items.Length && list.Count < 6; i++)
+            for (int i = 0; i < items.Length && list.Count < Limit; i++)
             {
                 string one = (items[i] ?? "").Trim();
                 if (one.Length == 0) continue;
@@ -872,6 +1059,13 @@ public class CrosshairPreset
                     p.OffsetX = ox;
                     p.OffsetY = oy;
                     p.CustomImagePath = parts.Length >= 12 ? Uri.UnescapeDataString(parts[11]) : "";
+                    int rgb;
+                    if (parts.Length >= 13 && int.TryParse(parts[12], out rgb)) p.Rgb = rgb;
+                    int scale;
+                    if (parts.Length >= 14 && int.TryParse(parts[13], out scale)) p.ScalePct = scale;
+                    if (parts.Length >= 15) p.ScaleStroke = parts[14] != "0";
+                    p.Starred = parts.Length >= 16 && parts[15] == "1";
+                    if (parts.Length >= 17) p.Details = CrossDetails.Decode(parts[16]);
                     p.ClampFields();
                     list.Add(p);
                 }
@@ -897,7 +1091,7 @@ public class CrosshairPreset
         float cy = box.Y + box.Height / 2f;
         float r = Math.Min(box.Width, box.Height) * 0.30f;
         int cidx = Math.Max(0, Math.Min(Overlay.Palette.Length - 1, p.ColorIndex));
-        Color col = Overlay.Palette[cidx];
+        Color col = p.ColorIndex == Overlay.Palette.Length ? Color.FromArgb(p.Rgb | unchecked((int)0xff000000)) : Overlay.Palette[cidx];
 
         if (!string.IsNullOrEmpty(p.CustomImagePath))
         {
@@ -920,6 +1114,16 @@ public class CrosshairPreset
         {
             switch (p.StyleIndex)
             {
+                case 7:
+                case 8:
+                    float radius = r * (p.StyleIndex == 7 ? 0.9f : 0.48f);
+                    g.DrawEllipse(pen, cx - radius, cy - radius, radius * 2, radius * 2);
+                    if (p.StyleIndex == 8) goto case 0;
+                    if (p.DotSize > 0) g.FillEllipse(brush, cx - 1, cy - 1, 2, 2);
+                    break;
+                case 6:
+                    g.FillRectangle(brush, cx - 2, cy - 2, 4, 4);
+                    break;
                 case 0:
                     g.DrawLine(pen, cx - r, cy, cx - r * 0.38f, cy);
                     g.DrawLine(pen, cx + r * 0.38f, cy, cx + r, cy);

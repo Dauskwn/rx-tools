@@ -30,7 +30,7 @@ public partial class MainForm : Form
     CrosshairPreview crossPreview;
     Panel pCrossPanel, cardCrossPreset, cardCrossOffset;
     CrosshairPresetStrip crossPresetStrip;
-    Button btnCrossPresetSave, btnCrossPresetAdd;
+    Button btnCrossPresetAdd;
     List<CrosshairPreset> crossPresets = CrosshairPreset.CreateDefaultPresets();
     int activeCrossPresetIdx = 0;
     bool closeToTrayOn = false;
@@ -56,13 +56,14 @@ public partial class MainForm : Form
     CountdownOverlay timerOverlay;
     bool timerUseCard = false;
     bool timerAutoSync = false, timerShowEventPreview = false;
-    int timerAutoOffsetSec = -10;
+    int timerAutoOffsetSec = 0;
     string timerAutoServerAddr = "";
     long lastTimerAutoUiSec = -1;
     DateTime timerAutoPulseEpoch = DateTime.Now;
     float timerPulseAlpha = 1.0f;
     int lastTimerDigits = 5;
     int timerFontSize = 28, timerColorIdx = 0, timerAnchorIdx = 1, timerOffX = 0, timerOffY = 24;
+    string timerScreen = "";
     List<TimerChainPreset> timerPresets = TimerChainPreset.CreateDefaultPresets();
     int activePresetIdx = 0;
     List<TimerChainNode> timerNodes = new List<TimerChainNode>();
@@ -111,6 +112,9 @@ public partial class MainForm : Form
     DateTime srvStatusBackoffUntil = DateTime.MinValue;
     long lastRoundUiSec = -1;
     bool srvStatusFallbackMode = false;
+    readonly StatusRoutes srvStatusRoutes = new StatusRoutes();
+    readonly Random statusJitter = new Random();
+    double statusExtraSeconds;
     // ===== 关于 / 自动更新 =====
     string updateUrl = AppInfo.UPDATE_URL_DEFAULT;
     Control aboutPage, customPage, settingsPage;
@@ -120,7 +124,6 @@ public partial class MainForm : Form
     string timerResolvedAutoAddr = "";
     DateTime lastTimerAutoScanAt = DateTime.MinValue;
     int timerAutoScanBusy = 0;
-    string timerAutoScanNote = "";
     LogView changelogHost;
     Label lblUpdState;
     string updLatestNotes = "";
@@ -224,14 +227,14 @@ public partial class MainForm : Form
     static readonly int[] HKDefVk = { 0x74, 0x75, 0x76, 0x77, 0x7A, 0x78, 0x79, 0x78, (int)Keys.PageDown, (int)Keys.PageUp };
     static readonly int[] HKDefMod = { 0, 0, 0, 0, 0x0002, 0, 0, 0x0002, 0, 0 };
     static readonly string[] HKFunc = {
-        "准星 换样式", "自动进服/挤服 启停", "准星 换颜色", "准星 显示/隐藏", "退出工具",
+        "准星 切换方案", "自动进服/挤服 启停", "准星 换颜色", "准星 显示/隐藏", "退出工具",
         "倒计时 开始/重置", "倒计时 显示/隐藏", "倒计时 暂停/继续",
         "自动倒计时 −1 秒", "自动倒计时 +1 秒"
     };
     static readonly string[] HKTip = {
-        "在 6 种准星样式之间循环",
-        "开始或停止当前的自动进服 / 古法挤服",
-        "在 6 种颜色之间循环",
+        "有星标时只切换星标，否则循环全部",
+        "启停自动进服或古法挤服",
+        "切换当前方案的颜色并自动保存",
         "把准星显示出来或收起来",
         "直接关掉工具箱",
         "按设定时长从头开始倒计时",
@@ -247,7 +250,7 @@ public partial class MainForm : Form
     int[] hkVk = new int[HK_COUNT];
     int[] hkMod = new int[HK_COUNT];
     bool capturingKey = false;
-    Button btnCross, btnColor, btnToolMenu, btnCrossImg, btnCrossImgClear, btnCrossImgPaste;
+    Button btnCross, btnToolMenu, btnCrossImg, btnCrossImgPaste;
     Label lblCrossImg;
     string crossImgToLoad = "";
 
@@ -324,11 +327,12 @@ public partial class MainForm : Form
         if (m.Msg == 0x0312)   // WM_HOTKEY
         {
             int id = m.WParam.ToInt32();
+            if (id >= CardIdBase && id < CardIdBase + 4096) { HandleCardMessage(id, m.LParam.ToInt64()); return; }
             Native.Log("WM_HOTKEY id=" + id + " capturing=" + capturingKey + " off=" + hotkeysOff
                 + " fg=" + ForegroundTitle());
             if (capturingKey) return;
             if (id == HK_TOGGLE_ID) { ToggleHotkeys(); return; }
-            if (hotkeysOff) return;          // 已关闭：忽略其余热键（其实已注销，这里兜底）
+            if (hotkeysOff || hotkeysGameOnly || DuplicateBinding(id)) return;
             if (id >= 1 && id < HK_OFFSET_DOWN) { HandleHotkey(id); return; }
         }
         if (m.Msg == 0x001A && themeMode == 0)   // WM_SETTINGCHANGE（系统深浅色切换时联动）
@@ -399,7 +403,7 @@ public partial class MainForm : Form
 
         overlay = new Overlay();
         timerOverlay = new CountdownOverlay();
-        toast = new Toast();
+        toast = new Toast { AvoidWindow = timerOverlay };
 
         BuildPlayerShell();
 
@@ -416,6 +420,7 @@ public partial class MainForm : Form
         EnsureBuiltinImageSamples();
         UpdateHotkeyLabels();
         if (!string.IsNullOrEmpty(crossImgToLoad)) LoadCrosshairImage(crossImgToLoad, true);
+        ReconcileCrossPreset();
 
         string startTab = Environment.GetEnvironmentVariable("RX_START_TAB");
         if (string.IsNullOrEmpty(startTab)) startTab = startupKey;
@@ -757,6 +762,7 @@ public partial class MainForm : Form
         }
         else if (root is TextBox || root is ListBox || root is ListView || root is NumericUpDown || root is ComboBox)
         {
+            if (root is NumericUpDown) ToolboxMenuRenderer.StyleSpinner((NumericUpDown)root);
             root.BackColor = IsDark ? darkInputBg : (ob == Color.White ? Color.White : ob);
             if (Convert.ToString(root.Tag) == "rx-preview")
             {
@@ -927,6 +933,7 @@ public partial class MainForm : Form
             }
         }
 
+        if (root is ScrollBar) HookDarkScrollBar(root);
         for (int i = 0; i < root.Controls.Count; i++)
             ApplyThemeToNode(root.Controls[i]);
     }
@@ -934,6 +941,7 @@ public partial class MainForm : Form
     void ApplyTheme()
     {
         IsDark = (themeMode == 1) || (themeMode == 0 && Native.IsSystemDarkMode());
+        if (!(ToolStripManager.Renderer is ToolboxMenuRenderer)) ToolStripManager.Renderer = new ToolboxMenuRenderer();
         if (IsHandleCreated) Native.SetDarkTitleBar(Handle, IsDark);
 
         BackColor = ThemePalette.Canvas;
@@ -1023,6 +1031,7 @@ public partial class MainForm : Form
 
     void ImportCrosshairImage()
     {
+        if (!CanAddCrossPreset()) return;
         using (var dlg = new OpenFileDialog())
         {
             dlg.Title = "选择准星图片（建议 PNG 透明底，黑底 JPG 也能扣）";
@@ -1034,7 +1043,7 @@ public partial class MainForm : Form
 
     void LoadCrosshairImage(string path, bool silent)
     {
-        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        if (string.IsNullOrEmpty(path))
         {
             if (!silent) toast.ShowText("找不到这张图片：" + path);
             return;
@@ -1045,20 +1054,32 @@ public partial class MainForm : Form
             if (!silent) toast.ShowText("这张图片读不出来（换 PNG/BMP 试试）");
             return;
         }
+        if (!silent)
+        {
+            using (bmp) AddManagedCrosshair(Path.GetFileNameWithoutExtension(path), bmp);
+            return;
+        }
         if (overlay.CustomImage != null) { try { overlay.CustomImage.Dispose(); } catch { } }
         overlay.CustomImage = bmp;
         overlay.CustomImagePath = path;
         overlay.Invalidate();
         if (crossPreview != null) crossPreview.Invalidate();
         SyncCrossPresetUiState();
-        SaveSettings();
         RefreshUi(true);
-        Native.Log("crosshair image: " + path);
-        if (!silent) toast.ShowText("已导入准星：" + System.IO.Path.GetFileName(path));
+    }
+
+    void AddManagedCrosshair(string name, Bitmap image)
+    {
+        if (image == null) { toast.ShowText("准星图片无效或尺寸过大"); return; }
+        var p = CrosshairPreset.FromOverlay(name, overlay);
+        try { p.CustomImagePath = CrosshairImages.Store(paths.Root, CrosshairImages.Encode(image)); }
+        catch (Exception ex) { toast.ShowText("导入失败：" + ex.Message); return; }
+        CreateCrossPreset(p);
     }
 
     void PasteCrosshairImage()
     {
+        if (!CanAddCrossPreset()) return;
         try
         {
             if (!Clipboard.ContainsImage())
@@ -1072,52 +1093,14 @@ public partial class MainForm : Form
                 toast.ShowText("剪贴板里的图片读不出来");
                 return;
             }
-            string dir = !string.IsNullOrEmpty(paths.Root)
-                ? paths.Root
-                : System.IO.Path.GetDirectoryName(Application.ExecutablePath);
-            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            string save = System.IO.Path.Combine(dir, "crosshair.png");
-            string tmp = save + ".tmp";
-            try
-            {
-                img.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);   // 原图带 alpha 存盘
-            }
-            finally { img.Dispose(); }
-            if (File.Exists(save))
-            {
-                try { File.Replace(tmp, save, null); }
-                catch { File.Delete(save); File.Move(tmp, save); }
-            }
-            else
-            {
-                File.Move(tmp, save);
-            }
-            Native.Log("crosshair paste -> " + save);
-            LoadCrosshairImage(save, false);
+            using (img)
+            using (var prepared = Overlay.PrepareCrosshairImage(img)) AddManagedCrosshair("粘贴图片", prepared);
         }
         catch (Exception ex)
         {
             Native.Log("crosshair paste EX: " + ex.Message);
             toast.ShowText("粘贴失败：" + ex.Message);
         }
-    }
-
-    void ClearCrosshairImage()
-    {
-        if (overlay.CustomImage == null && string.IsNullOrEmpty(overlay.CustomImagePath))
-        {
-            toast.ShowText("当前没有导入图片");
-            return;
-        }
-        if (overlay.CustomImage != null) { try { overlay.CustomImage.Dispose(); } catch { } }
-        overlay.CustomImage = null;
-        overlay.CustomImagePath = "";
-        overlay.Invalidate();
-        if (crossPreview != null) crossPreview.Invalidate();
-        SyncCrossPresetUiState();
-        SaveSettings();
-        RefreshUi(true);
-        toast.ShowText("已切回内置准星样式");
     }
 
     void ToggleCross()
@@ -1186,12 +1169,12 @@ public partial class MainForm : Form
                 }
                 else
                 {
-                    toast.ShowPersistent("等待空位 · " + tg + " · " + JoinStopHint());
+                    toast.ShowPersistent(joinSession.Summary() + " · " + tg + " · " + JoinStopHint());
                 }
             }
             else
             {
-                runningMode = joinSession.Typing
+                runningMode = joinSession.OcrHoldSend ? "确认加载中" : joinSession.Typing
                     ? ("粘贴 connect · " + tg)
                     : "游戏内连按回车";
                 toast.ShowPersistent("古法挤服 · " + runningMode + " · " + JoinStopHint());
@@ -1231,16 +1214,12 @@ public partial class MainForm : Form
         }
 
         // 注册失败时每 5 秒重试一次（可能被别的程序临时占用）
-        if (!hotkeysOff && !capturingKey && (DateTime.Now - lastHkRetry).TotalSeconds > 5)
+        if (!capturingKey && (DateTime.Now - lastHkRetry).TotalSeconds > 5)
         {
-            bool missing = false;
-            for (int i = 1; i < HK_OFFSET_DOWN; i++) if (!hkRegistered[i]) { missing = true; break; }
-            if (missing)
-            {
-                lastHkRetry = DateTime.Now;
-                Native.Log("hotkeys retry (some missing)");
-                ApplyHotkeys();
-            }
+            lastHkRetry = DateTime.Now;
+            bool toggleBefore = hkRegistered[HK_TOGGLE_ID];
+            RegisterMissingHotkeys();
+            if (toggleBefore != hkRegistered[HK_TOGGLE_ID]) UpdateHotkeyToggleButton();
         }
 
         // 动态热键轮询兜底（抓键弹窗期间严禁触发；用户关掉热键时也不许轮询）
@@ -1250,6 +1229,7 @@ public partial class MainForm : Form
             for (int hi = 0; hi < HK_COUNT; hi++)
             {
                 int id = hi + 1;
+                if (DuplicateBinding(id)) continue;
                 if (id >= HK_OFFSET_DOWN)
                 {
                     bool pressed = timerAutoSync && IsHotkeyDown(hkVk[hi], hkMod[hi]);
@@ -1258,12 +1238,12 @@ public partial class MainForm : Form
                 }
                 else if (!hkRegistered[id])
                 {
-                    anyUnreg = true;
+                    anyUnreg = !hotkeysGameOnly;
                     bool down = IsHotkeyDown(hkVk[hi], hkMod[hi]);
                     if (down && !prevHkDown[hi])
                     {
                         prevHkDown[hi] = true;
-                        if (IsHotkeyPollAllowed())
+                        if (hotkeysGameOnly ? IsGameForegroundProcess() : IsHotkeyPollAllowed())
                         {
                             Native.Log("POLL_HOTKEY id=" + id + " fg=" + ForegroundTitle());
                             HandleHotkey(id);
@@ -1301,26 +1281,26 @@ public partial class MainForm : Form
             {
                 lastOverlayTopmost = now;
                 if (needOverlay) { try { overlay.CenterAndRedraw(); } catch { } }
-                if (needTimer) { try { Native.MakeTopmost(timerOverlay.Handle); } catch { } }
+                if (needTimer) { try { timerOverlay.RefreshDisplay(); } catch { } }
             }
         }
 
         // 动态节能频率：空闲时 160ms，有活动挤服/倒计时/悬浮窗/轮询热键/游戏内自定义按键时保持 20ms 高响应
         TickKeyMacros();
+        bool cardPolling = TickCardShortcuts();
         if (tick != null)
         {
-            bool fast = joinSession.Active || countdown.Running || needOverlay || needTimer || anyUnreg || IsMacroTickHighFreqNeeded();
-            int wantInterval = fast || (timerAutoSync && !hotkeysOff && !capturingKey && IsGameForegroundProcess()) ? 20 : 160;
+            bool fast = cardPolling || joinSession.Active || countdown.Running || needOverlay || needTimer || anyUnreg || IsMacroTickHighFreqNeeded();
+            int wantInterval = fast || ((timerAutoSync || hotkeysGameOnly) && !hotkeysOff && !capturingKey && IsGameForegroundProcess()) ? 20 : 160;
             if (tick.Interval != wantInterval) tick.Interval = wantInterval;
         }
 
         TickActiveJoin();
         bool joinVisible = (!isClosing && Visible && pJoinPanel != null && pJoinPanel.Visible);
-        if (!isClosing && (joinVisible || timerAutoSync))
+        bool lastRoundActive = joinAlerts.Enabled || (joinAlerts.Wait && joinSession.Watching);
+        if (!isClosing && (joinVisible || timerAutoSync || lastRoundActive))
         {
-            double srvPollSec = srvStatusFallbackMode ? 30.0 : 20.0;
-            if ((DateTime.Now - lastSrvStatusAt).TotalSeconds >= srvPollSec)
-                RefreshServerStatusAsync(false);
+            RefreshServerStatusAsync(false);
             if (timerAutoSync && IsTimerAutoFollowMode()
                 && !string.IsNullOrWhiteSpace(mySteamName)
                 && (DateTime.Now - lastTimerAutoScanAt).TotalSeconds >= 30.0)
@@ -1328,13 +1308,18 @@ public partial class MainForm : Form
                 RefreshTimerAutoFollowServerAsync(false);
             }
         }
-        if (joinVisible && srvRoundMap.Count > 0)
+        if (!isClosing && (joinVisible || lastRoundActive) && srvRoundMap.Count > 0)
         {
             long secNow = (long)(System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency);
             if (secNow != lastRoundUiSec)
             {
                 lastRoundUiSec = secNow;
-                RefreshSrvRoundCells();
+                if (lastRoundActive) TickLastRoundAlerts();
+                if (joinVisible)
+                {
+                    if (serverFilter.SelectedIndex == 5 || (serverFilter.SelectedIndex == 4 && joinAlerts.Wait)) FilterServers();
+                    RefreshSrvRoundCells();
+                }
             }
         }
         RefreshUi(false);
@@ -1389,16 +1374,14 @@ public partial class MainForm : Form
         if (!hotkeysOff && !HotkeysOk())
         {
             bool otherEd = Program.IsOtherEditionRunning();
-            Native.Log(otherEd
-                ? "hotkeys conflict: opposite edition is running"
-                : "hotkeys conflict: another instance or app holds hotkeys");
+            Native.Log("hotkey registration or binding issue; opposite edition running=" + otherEd);
             try
             {
                 if (toast != null)
                 {
                     toast.ShowText(otherEd
-                        ? "另一个版本的 RX 工具箱正在运行，部分全局热键已被占用"
-                        : "部分热键被占用：可打开“热键设置”查看或修改按键");
+                        ? "另一版本也在运行，请检查热键是否冲突"
+                        : "部分热键未生效：可打开“热键设置”检查状态");
                 }
             }
             catch { }
@@ -1455,6 +1438,13 @@ public partial class MainForm : Form
         var miShow = new ToolStripMenuItem("显示主窗口", null, delegate { RestoreFromTray(); });
         miShow.Font = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Bold);
         trayMenu.Items.Add(miShow);
+        var stopJoin = new ToolStripMenuItem();
+        int shownGeneration = -1;
+        stopJoin.Click += delegate {
+            if (joinSession.Active && joinSession.Generation == shownGeneration)
+                StopActiveJoin("已停止进服任务", "stop: tray");
+        };
+        trayMenu.Items.Add(stopJoin);
         trayMenu.Items.Add(new ToolStripSeparator());
 
         trayMiCross = new ToolStripMenuItem("屏幕准星 (" + KeyName(4) + ")", null, delegate { ToggleCross(); });
@@ -1474,21 +1464,22 @@ public partial class MainForm : Form
 
         trayMenu.Opening += delegate
         {
+            shownGeneration = joinSession.Generation;
+            stopJoin.Visible = joinSession.Active;
+            stopJoin.Text = (joinSession.Watching ? "停止自动进服" : "停止古法挤服") + " · " + joinSession.Summary();
             if (trayMiCross != null)
             {
-                trayMiCross.Text = "屏幕准星 (" + KeyName(4) + ")";
+                trayMiCross.Text = "屏幕准星" + ActionKey(4);
                 trayMiCross.Checked = (overlay != null && overlay.Visible);
             }
             if (trayMiTimer != null)
             {
-                trayMiTimer.Text = "倒计时悬浮窗 (" + KeyName(7) + ")";
+                trayMiTimer.Text = "倒计时悬浮窗" + ActionKey(7);
                 trayMiTimer.Checked = (timerOverlay != null && timerOverlay.Visible);
             }
             if (trayMiHotkeys != null)
             {
-                trayMiHotkeys.Text = hotkeysOff
-                    ? ("恢复全局热键 (" + ToggleKeyName() + ")")
-                    : ("关闭全局热键 (" + ToggleKeyName() + ")");
+                trayMiHotkeys.Text = (hotkeysOff ? "恢复热键" : "暂停热键") + (hkRegistered[HK_TOGGLE_ID] ? " (" + ToggleKeyName() + ")" : "");
             }
             if (trayMiPresetRoot != null)
             {
@@ -1538,7 +1529,8 @@ public partial class MainForm : Form
         string txt = "RX 工具箱 " + AppInfo.APP_VERSION;
         if (overlay != null && overlay.Visible) txt += " · 准星开";
         if (timerOverlay != null && timerOverlay.Visible) txt += " · 倒计时开";
-        if (joinSession.Active || joinSession.Typing) txt += joinSession.Watching ? " · 自动进服中" : " · 古法挤服中";
+        if (joinSession.Active) txt += " · 进服：" + joinSession.Summary();
+        if (hotkeysOff) txt += " · 热键已暂停";
         if (txt.Length > 63) txt = txt.Substring(0, 62) + "…";
         if (txt != lastTrayText)
         {
@@ -1606,6 +1598,7 @@ public partial class MainForm : Form
         {
             try { if (hkRegistered[id]) Native.UnregisterHotKey(Handle, id); } catch { }
         }
+        ReleaseCardKeys();
         try { if (hkRegistered[HK_TOGGLE_ID]) Native.UnregisterHotKey(Handle, HK_TOGGLE_ID); } catch { }
         SaveSettings();
         try

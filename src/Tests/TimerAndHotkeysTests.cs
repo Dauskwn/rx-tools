@@ -20,6 +20,27 @@ public partial class MainForm
 {
     static void TestTimerAndHotkeys(Action<string, bool, string> chk)
     {
+        {
+            long tick = System.Diagnostics.Stopwatch.GetTimestamp();
+            var cal = new TimerAutoSync.Calibration();
+            var sample = new ServerRoundState { ReceivedTicks = tick, RoundTimeLeft = 500, RoundPhase = "回合中", RoundsLeft = 1 };
+            cal.Observe("a", sample, tick);
+            for (int i = 0; i < 10; i++) cal.Adjust(0, -1, tick);
+            chk("第一局临时减十秒", cal.Offset(0) == -10, "");
+            sample.RoundsLeft = 0;
+            cal.Observe("a", sample, tick);
+            chk("下一局恢复长期基线", cal.Offset(0) == 0, "");
+            sample.RoundPhase = "核弹倒计时";
+            chk("核弹允许独立调整", cal.Observe("a", sample, tick) && cal.Offset(-10) == 0, "");
+            cal.Adjust(-10, 1, tick);
+            chk("核弹调整有效", cal.Offset(-10) == 1, "");
+            sample.RoundPhase = "准备阶段";
+            chk("准备不提示校准", !cal.Observe("a", sample, tick) && cal.HintUntil == 0, "");
+            sample.RoundPhase = "回合结束";
+            cal.Observe("a", sample, tick);
+            chk("重启判断限近期同服", cal.PossibleRestart(tick) && !cal.PossibleRestart(tick + 181L * System.Diagnostics.Stopwatch.Frequency)
+                && !cal.Observe("b", null, tick) && !cal.PossibleRestart(tick), "");
+        }
         chk("倒计时格式化 MM:SS",
             CountdownOverlay.FormatMmSs(900) == "15:00"
             && CountdownOverlay.FormatMmSs(1020) == "17:00"

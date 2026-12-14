@@ -1133,6 +1133,7 @@ public class StatusPillBar : Control
         public Color DotColor;
         public bool RightAlign;
         public Action OnClick;
+        public Action OnRightClick;
         public string Tooltip;
         internal Rectangle Bounds;
     }
@@ -1246,12 +1247,13 @@ public class StatusPillBar : Control
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left) return;
+        if (e.Button != MouseButtons.Left && e.Button != MouseButtons.Right) return;
         for (int i = 0; i < Pills.Count; i++)
         {
-            if (Pills[i].Bounds.Contains(e.Location) && Pills[i].OnClick != null)
+            if (Pills[i].Bounds.Contains(e.Location))
             {
-                Pills[i].OnClick();
+                var action = e.Button == MouseButtons.Right ? Pills[i].OnRightClick : Pills[i].OnClick;
+                if (action != null) action();
                 return;
             }
         }
@@ -1269,25 +1271,58 @@ public class StatusPillBar : Control
 }
 
 /// <summary>
-/// 准星方案可视化卡片条（最多 6 套，3 列 × 2 行网格，左画迷你准星缩略图，右显示名称与修改状态）。
+/// 方案按 3 列排布，每页显示 6 套。
 /// </summary>
 public class CrosshairPresetStrip : Control
 {
     public List<CrosshairPreset> Presets = new List<CrosshairPreset>();
     public int ActiveIndex = -1;
-    public bool IsActiveModified = false;
+    readonly VScrollBar scroll = new VScrollBar();
+    int Rows { get { return Math.Max(1, (Height + GapY) / (CardH + GapY)); } }
+    int LastTop { get { return Math.Max(0, (Presets.Count + Cols - 1) / Cols - Rows); } }
+    public int FirstIndex { get { return scroll.Value * Cols; } }
+    int Capacity { get { return Rows * Cols; } }
+
+    public void RefreshRange(int reveal)
+    {
+        int top = Math.Min(scroll.Value, LastTop);
+        scroll.Maximum = LastTop + Rows - 1;
+        scroll.LargeChange = Rows;
+        scroll.Visible = LastTop > 0;
+        if (reveal >= 0 && reveal < Presets.Count)
+            top = Math.Max(reveal / Cols - Rows + 1, Math.Min(top, reveal / Cols));
+        scroll.Value = top;
+        Invalidate();
+    }
+
+    void ScrollRows(int delta)
+    {
+        scroll.Value = Math.Max(0, Math.Min(LastTop, scroll.Value + delta));
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        ScrollRows(-Math.Sign(e.Delta));
+        var handled = e as HandledMouseEventArgs;
+        if (handled != null) handled.Handled = true;
+        base.OnMouseWheel(e);
+    }
 
     public event Action<int> PresetClicked;
     public event Action<int, Point> PresetContextRequested;
+    public event Action<int, int> PresetMoved;
+    int pressed = -1, pageDirection;
+    Point down;
+    bool dragging;
+    readonly System.Windows.Forms.Timer turn = new System.Windows.Forms.Timer { Interval = 550 };
 
     Font fTitle, fTitleBold;
     ToolTip tip;
     int hoverIdx = -1;
     string lastTip = "";
 
-    const int MaxCards = 6;
     const int Cols = 3;
-    const int CardH = 34;
+    int CardH { get { return Height < 120 ? 34 : Height < 200 ? 50 : 60; } }
     const int GapX = 6;
     const int GapY = 6;
 
@@ -1299,12 +1334,25 @@ public class CrosshairPresetStrip : Control
         fTitleBold = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
         tip = new ToolTip();
         tip.InitialDelay = 350;
+        scroll.Dock = DockStyle.Right;
+        Controls.Add(scroll);
+        scroll.ValueChanged += delegate {
+            hoverIdx = -1; lastTip = ""; tip.SetToolTip(this, ""); Invalidate();
+        };
+        Resize += delegate { RefreshRange(ActiveIndex); };
+        turn.Tick += delegate {
+            if (!dragging || pageDirection == 0) { turn.Stop(); return; }
+            ScrollRows(pageDirection);
+            hoverIdx = HitTest(PointToClient(MousePosition));
+            Invalidate();
+        };
     }
 
     public Rectangle GetCardRect(int idx)
     {
-        if (idx < 0 || idx >= MaxCards) return Rectangle.Empty;
-        int w = Math.Max(120, ClientSize.Width);
+        idx -= FirstIndex;
+        if (idx < 0 || idx >= Capacity) return Rectangle.Empty;
+        int w = Math.Max(120, ClientSize.Width - (LastTop > 0 ? scroll.Width + 4 : 0));
         int cardW = Math.Max(48, (w - GapX * (Cols - 1)) / Cols);
         int row = idx / Cols;
         int col = idx % Cols;
@@ -1316,8 +1364,8 @@ public class CrosshairPresetStrip : Control
 
     public int HitTest(Point pt)
     {
-        int count = Presets != null ? Math.Min(MaxCards, Presets.Count) : 0;
-        for (int i = 0; i < count; i++)
+        int count = Presets != null ? Math.Min(FirstIndex + Capacity, Presets.Count) : 0;
+        for (int i = FirstIndex; i < count; i++)
         {
             if (GetCardRect(i).Contains(pt)) return i;
         }
@@ -1330,8 +1378,8 @@ public class CrosshairPresetStrip : Control
         g.Clear(Parent != null ? Parent.BackColor : ThemePalette.SurfaceAlt);
         if (Presets == null || Presets.Count == 0) return;
 
-        int count = Math.Min(MaxCards, Presets.Count);
-        for (int i = 0; i < count; i++)
+        int count = Math.Min(FirstIndex + Capacity, Presets.Count);
+        for (int i = FirstIndex; i < count; i++)
         {
             CrosshairPreset p = Presets[i];
             Rectangle rc = GetCardRect(i);
@@ -1339,43 +1387,63 @@ public class CrosshairPresetStrip : Control
             bool hover = (i == hoverIdx);
 
             Color bg = active ? ThemePalette.AccentSoft : (hover ? ThemePalette.Hover : ThemePalette.Surface);
-            Color edge = active ? ThemePalette.Accent : (hover ? ThemePalette.BorderFocus : ThemePalette.BorderSubtle);
+            Color edge = dragging && hover ? ThemePalette.Warning : active ? ThemePalette.Accent : (hover ? ThemePalette.BorderFocus : ThemePalette.BorderSubtle);
             using (var br = new SolidBrush(bg))
                 Native.FillRoundedRect(g, br, rc, 6);
             using (var pen = new Pen(edge, active ? 1.5f : 1f))
                 Native.DrawRoundedRect(g, pen, new Rectangle(rc.X, rc.Y, rc.Width - 1, rc.Height - 1), 6);
 
-            var iconBox = new Rectangle(rc.X + 6, rc.Y + (rc.Height - 22) / 2, 22, 22);
+            int side = Math.Min(rc.Height - 10, rc.Width < 145 ? 32 : 42);
+            var iconBox = new Rectangle(rc.X + 6, rc.Y + (rc.Height - side) / 2, side, side);
             CrosshairPreset.DrawMiniIcon(g, p, iconBox);
 
-            bool showModDot = active && IsActiveModified;
-            int rightReserve = showModDot ? 14 : 6;
+            int rightReserve = p.Starred ? 22 : 6;
+            if (p.Starred) TextRenderer.DrawText(g, "★", fTitleBold, new Rectangle(rc.Right - 23, rc.Y, 21, rc.Height), ThemePalette.Warning,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             var textRect = new Rectangle(iconBox.Right + 6, rc.Y, Math.Max(10, rc.Right - iconBox.Right - 6 - rightReserve), rc.Height);
             TextRenderer.DrawText(g, p.Name ?? "", active ? fTitleBold : fTitle, textRect,
                 active ? ThemePalette.AccentSoftFg : ThemePalette.TextPrimary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
-            if (showModDot)
-            {
-                SmoothingMode oldSm = g.SmoothingMode;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var dotBr = new SolidBrush(ThemePalette.Warning))
-                    g.FillEllipse(dotBr, rc.Right - 11, rc.Y + (rc.Height - 6) / 2, 6, 6);
-                g.SmoothingMode = oldSm;
-            }
         }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        pressed = HitTest(e.Location); down = e.Location;
+        if (pressed >= 0) Capture = true;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture) { turn.Stop(); pressed = -1; dragging = false; pageDirection = 0; Invalidate(); }
+        base.OnMouseCaptureChanged(e);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         int next = HitTest(e.Location);
+        if (pressed >= 0 && Capture)
+        {
+            if (Math.Abs(e.X - down.X) >= 5 || Math.Abs(e.Y - down.Y) >= 5) dragging = true;
+            if (dragging)
+            {
+                pageDirection = e.Y < 14 && scroll.Value > 0 ? -1 : e.Y >= Height - 14 && scroll.Value < LastTop ? 1 : 0;
+                turn.Enabled = pageDirection != 0 && ClientRectangle.Contains(e.Location);
+                tip.SetToolTip(this, ""); lastTip = "";
+                Cursor = Cursors.SizeAll; hoverIdx = next; Invalidate();
+                base.OnMouseMove(e); return;
+            }
+        }
         if (next != hoverIdx)
         {
             hoverIdx = next;
             Cursor = (next >= 0) ? Cursors.Hand : Cursors.Default;
             string want = "";
             if (next >= 0 && Presets != null && next < Presets.Count)
-                want = Presets[next].DescribeSummary() + "\n左键切换 · 右键管理方案";
+                want = Presets[next].Name + "\n" + Presets[next].DescribeSummary() + "\n单击切换 · 右键星标或管理 · 拖动排序" + (LastTop > 0 ? "\n滚轮浏览 · 拖至上下边缘滚动" : "");
             if (want != lastTip) { lastTip = want; tip.SetToolTip(this, want); }
             Invalidate();
         }
@@ -1391,9 +1459,21 @@ public class CrosshairPresetStrip : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         int idx = HitTest(e.Location);
-        if (idx >= 0)
+        int from = pressed;
+        bool moved = dragging;
+        turn.Stop(); pressed = -1; dragging = false; pageDirection = 0;
+        Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+        hoverIdx = -1; Invalidate();
+        if (e.Button == MouseButtons.Left && moved && from >= 0 && PresetMoved != null)
         {
-            if (e.Button == MouseButtons.Left && PresetClicked != null)
+            if (idx < 0 && ClientRectangle.Contains(e.Location) && FirstIndex + Capacity > Presets.Count)
+                for (int i = Presets.Count; i < FirstIndex + Capacity; i++)
+                    if (GetCardRect(i).Contains(e.Location)) idx = Presets.Count - 1;
+            if (idx >= 0 && idx != from) PresetMoved(from, idx);
+        }
+        else if (idx >= 0)
+        {
+            if (e.Button == MouseButtons.Left && from == idx && PresetClicked != null)
                 PresetClicked(idx);
             else if (e.Button == MouseButtons.Right && PresetContextRequested != null)
                 PresetContextRequested(idx, PointToScreen(e.Location));
@@ -1405,6 +1485,7 @@ public class CrosshairPresetStrip : Control
     {
         if (disposing)
         {
+            turn.Dispose();
             if (fTitle != null) { fTitle.Dispose(); fTitle = null; }
             if (fTitleBold != null) { fTitleBold.Dispose(); fTitleBold = null; }
             if (tip != null) { tip.Dispose(); tip = null; }

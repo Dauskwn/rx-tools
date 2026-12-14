@@ -9,12 +9,13 @@ using System.Windows.Forms;
 public partial class MainForm
 {
     // ---------- 配置持久化 ----------
-    void LoadSettings()
+    bool settingsReloadFailed = false;
+    bool LoadSettings()
     {
         bool migratedTimerPreset = false;
         try
         {
-            if (string.IsNullOrEmpty(paths.Settings) || !File.Exists(paths.Settings)) return;
+            if (string.IsNullOrEmpty(paths.Settings) || !File.Exists(paths.Settings)) return false;
             suppressSettingsSave = true;
             suppressTimerCtrl = true;
             closeToTrayOn = false;
@@ -23,11 +24,20 @@ public partial class MainForm
             toast.PositionIndex = 0; toast.SizeIndex = 1; toast.DurationIndex = 1; toast.OpacityIndex = 2;
             customSampleVer = 0;
             overlay.OffsetX = 0;
+            overlay.Details = new CrossDetails();
             overlay.OffsetY = 0;
             activeCrossPresetIdx = 0;
             mySteamName = "";
+            ResetTimerFollow("");
+            timerAutoServerAddr = "";
+            timerScreen = "";
+            timerAutoSync = false;
             ignoredOnlineServers.Clear();
             serverStars.Clear();
+            serverAddOpen = true;
+            joinAlerts = new JoinAlerts();
+            hotkeysGameOnly = false;
+            lastRoundWatches.Clear();
             srvSortCol = -1;
             srvSortAsc = true;
             bool hasTimerChains = false;
@@ -40,6 +50,9 @@ public partial class MainForm
             {
                 string k = entry.Key;
                 string v = entry.Value;
+                if (k == "HotkeysGameOnly") { hotkeysGameOnly = v == "1"; continue; }
+                if (k == "CrossDetails") { overlay.Details = CrossDetails.Decode(v); continue; }
+                if ((k.StartsWith("LastRound") || k.StartsWith("Join")) && joinAlerts.Read(k, v)) continue;
                 if (k == "StartupPage" && startupKeys.Contains(v)) { startupKey = v; continue; }
 
                 if (k.Length > 6 && k.StartsWith("Hotkey", StringComparison.Ordinal))
@@ -85,6 +98,7 @@ public partial class MainForm
                 }
                 if (k == "TimerPresets") continue;
                 if (k == "TimerAutoServer") { timerAutoServerAddr = v; continue; }
+                if (k == "TimerScreen") { timerScreen = v.Length <= 64 ? v : ""; continue; }
                 if (k == "UpdateUrl") { updateUrl = v; continue; }
                 if (k == "IgnoredServer")
                 {
@@ -109,6 +123,7 @@ public partial class MainForm
                     crossImgToLoad = v;
                     continue;
                 }
+                if (k == "ServerAddOpen") { serverAddOpen = v != "0"; continue; }
                 if (k == "ServerStar") { if (v.Length > 0) serverStars.Add(v); continue; }
                 if (k == "Checked")
                 {
@@ -141,7 +156,14 @@ public partial class MainForm
                     overlay.StyleIndex = iv;
                     if (cmbStyle != null) cmbStyle.SelectedIndex = iv;
                 }
-                else if (k == "ColorIndex" && iv >= 0 && iv < Overlay.Palette.Length)
+                else if (k == "CrossScale" && iv >= 50 && iv <= 500) overlay.ScalePct = iv;
+                else if (k == "CrossScaleStroke") overlay.ScaleStroke = iv != 0;
+                else if (k == "CrossRgb" && iv >= 0 && iv <= 0xffffff)
+                {
+                    overlay.CustomRgb = iv;
+                    if (overlay.ColorIndex == Overlay.Palette.Length) overlay.ColorIndex = Overlay.Palette.Length;
+                }
+                else if (k == "ColorIndex" && iv >= 0 && iv <= Overlay.Palette.Length)
                 {
                     overlay.ColorIndex = iv;
                     if (cmbColor != null) cmbColor.SelectedIndex = iv;
@@ -151,7 +173,7 @@ public partial class MainForm
                     overlay.Thickness = iv;
                     if (nThick != null) nThick.Value = iv;
                 }
-                else if (k == "Length" && iv >= 3 && iv <= 40)
+                else if (k == "Length" && iv >= 1 && iv <= 40)
                 {
                     overlay.Length = iv;
                     if (nLen != null) nLen.Value = iv;
@@ -368,9 +390,10 @@ public partial class MainForm
             if (RefreshCardView != null) RefreshCardView();
             RefreshMacroListUi();
         }
-        catch (Exception ex) { Native.Log("settings load: " + ex.Message); }
+        catch (Exception ex) { Native.Log("settings load: " + ex.Message); return false; }
         finally { suppressTimerCtrl = false; suppressSettingsSave = false; }
         if (migratedTimerPreset) SaveSettings();
+        return true;
     }
 
     // 把当前列表的勾选状态记到偏好集合里（用户手动勾选时调用）
@@ -390,11 +413,23 @@ public partial class MainForm
 
     void SaveSettings()
     {
-        if (suppressSettingsSave || string.IsNullOrEmpty(paths.Settings)) return;
+        if (suppressSettingsSave || settingsReloadFailed || string.IsNullOrEmpty(paths.Settings)) return;
+        if (!TrySaveSettings() && toast != null && !IsDisposed && !Disposing)
+            toast.ShowText("设置未保存。请检查文件权限和磁盘空间。");
+    }
+
+    bool TrySaveSettings()
+    {
+        if (settingsReloadFailed || suppressSettingsSave || string.IsNullOrEmpty(paths.Settings)) return false;
         try
         {
             var ini = new SettingsStore();
             ini.Set("StyleIndex", overlay.StyleIndex);
+            ini.Set("CrossRgb", overlay.CustomRgb);
+            CrossDetails details = overlay.Details;
+            ini.Set("CrossDetails", details.Encode());
+            ini.Set("CrossScale", overlay.ScalePct);
+            ini.Set("CrossScaleStroke", overlay.ScaleStroke ? 1 : 0);
             ini.Set("ColorIndex", overlay.ColorIndex);
             ini.Set("Thickness", overlay.Thickness);
             ini.Set("Length", overlay.Length);
@@ -425,6 +460,7 @@ public partial class MainForm
             ini.Set("TimerFont", timerFontSize);
             ini.Set("TimerColor", timerColorIdx);
             ini.Set("TimerAnchor", timerAnchorIdx);
+            ini.Set("TimerScreen", timerScreen);
             ini.Set("TimerOffX", timerOffX);
             ini.Set("TimerOffY", timerOffY);
             ini.Set("TimerUseCard", timerUseCard ? 1 : 0);
@@ -440,9 +476,12 @@ public partial class MainForm
             ini.Set("ServerSort", srvSortCol);
             ini.Set("ServerAsc", srvSortAsc ? 1 : 0);
             foreach (string addr in serverStars) ini.Set("ServerStar", addr);
+            ini.Set("ServerAddOpen", serverAddOpen ? 1 : 0);
             ini.Set("SlotVip", slotHasVip);
             ini.Set("SlotPollIdx", slotPollIdx);
             ini.Set("SlotAfterMode", slotAfterMode);
+            joinAlerts.Save(ini);
+            ini.Set("HotkeysGameOnly", hotkeysGameOnly ? 1 : 0);
             ini.Set("AutoUpdate", autoUpdateOn ? 1 : 0);
             foreach (string ignored in ignoredOnlineServers) ini.Set("IgnoredServer", ignored);
             ini.Set("NavCollapsed", navRailCollapsed ? 1 : 0);
@@ -460,9 +499,9 @@ public partial class MainForm
                 for (int i = 0; i < serverRows.Count; i++)
                     if (serverRows[i].Checked) picked.Add(Convert.ToString(serverRows[i].Tag));
             ini.Set("Checked", string.Join("|", picked.ToArray()));
-            ini.Save(paths.Settings);
+            return ini.Save(paths.Settings);
 
         }
-        catch (Exception ex) { Native.LogWarn("SaveSettings", ex); }
+        catch (Exception ex) { Native.LogWarn("SaveSettings", ex); return false; }
     }
 }

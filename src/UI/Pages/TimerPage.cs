@@ -36,7 +36,7 @@ public partial class MainForm
             EvaluateCurrentTimeline(); SyncTimerOverlay(true); UpdateTimerButtonsStyle(); UpdateTimerUi();
         };
         defaultOffset = new Button { Text = "恢复默认校准" };
-        defaultOffset.Click += delegate { nTimerAutoOffset.Value = -10; };
+        defaultOffset.Click += delegate { timerCalibration.Clear(); nTimerAutoOffset.Value = 0; if (timerAutoSync) SyncTimerFromServerStatus(true); };
         editNickname = new Button { AutoEllipsis = true, UseMnemonic = false };
         editNickname.Click += delegate
         {
@@ -218,7 +218,7 @@ public partial class MainForm
         pTimer.Controls.Add(cmbTimerAutoSrv);
 
         lblTimerAutoOffset = new Label();
-        lblTimerAutoOffset.Text = "校准:";
+        lblTimerAutoOffset.Text = "长期:";
         lblTimerAutoOffset.SetBounds(312, 102, 38, 22);
         pTimer.Controls.Add(lblTimerAutoOffset);
 
@@ -227,11 +227,12 @@ public partial class MainForm
         nTimerAutoOffset.Maximum = 120;
         nTimerAutoOffset.Value = timerAutoOffsetSec;
         nTimerAutoOffset.SetBounds(352, 99, 56, 26);
-        timerPresetTip.SetToolTip(nTimerAutoOffset, "自动倒计时微调（秒）：状态站通常比游戏慢约 10 秒，默认 -10 秒对齐游戏内显示");
+        timerPresetTip.SetToolTip(nTimerAutoOffset, "常规局内长期校准（秒），不影响核弹倒计时");
         nTimerAutoOffset.ValueChanged += delegate
         {
             if (suppressTimerCtrl) return;
             timerAutoOffsetSec = (int)nTimerAutoOffset.Value;
+            timerCalibration.Clear();
             if (timerAutoSync) SyncTimerFromServerStatus(true);
             SaveSettings();
         };
@@ -457,7 +458,8 @@ public partial class MainForm
     void UpdateTimerHint()
     {
         if (lblTimerHint == null) return;
-        string hint = "在游戏或本页按 " + KeyName(HK_OFFSET_UP) + " 加 1 秒，按 " + KeyName(HK_OFFSET_DOWN) + " 减 1 秒。校准值自动保存。";
+        string hint = "游戏或本页：" + KeyName(HK_OFFSET_UP) + " +1 秒，" + KeyName(HK_OFFSET_DOWN) + " −1 秒，仅本阶段有效。数字框保存长期校准，核弹独立。";
+        if (hotkeysOff) hint = "热键已暂停。可直接调整校准值，修改后自动保存。";
         lblTimerHint.Text = timerAutoSync ? hint : "右键管理手动方案。快捷时长会保存到当前方案；模拟播放不会改变实际计时。";
         if (timerPresetTip != null) timerPresetTip.SetToolTip(nTimerAutoOffset, hint);
     }
@@ -699,7 +701,8 @@ public partial class MainForm
     void UpdateTimerChainRowsState()
     {
         if (lvTimerChain == null) return;
-        bool activeClock = timerAutoSync ? HasLiveTime() : countdown.Running || countdown.RemainingSeconds != countdown.TotalSeconds;
+        bool activeClock = timerAutoSync ? HasLiveTime() && TimerAutoSync.PhaseLabel(GetTimerAutoRoundState(), System.Diagnostics.Stopwatch.GetTimestamp()).Length == 0
+            : countdown.Running || countdown.RemainingSeconds != countdown.TotalSeconds;
         Color rowBg = IsDark ? Color.FromArgb(13, 17, 23) : Color.White;
         Color txtNormal = IsDark ? Color.FromArgb(230, 237, 243) : Color.FromArgb(30, 41, 59);
         Color txtMuted = IsDark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(110, 120, 134);
@@ -762,7 +765,7 @@ public partial class MainForm
         if (btnTimerPause != null)
         {
             btnTimerPause.Enabled = !timerAutoSync && countdown.Running;
-            btnTimerPause.Text = (countdown.Paused ? "▶ 继续 (" : "⏸ 暂停 (") + KeyName(8) + ")";
+            btnTimerPause.Text = (countdown.Paused ? "▶ 继续" : "⏸ 暂停") + ActionKey(8);
         }
         if (nTimerMin != null) nTimerMin.Enabled = !timerAutoSync;
         if (nTimerSec != null) nTimerSec.Enabled = !timerAutoSync;
@@ -770,7 +773,7 @@ public partial class MainForm
         if (btnTimerVis != null)
         {
             bool shown = (timerOverlay != null && timerOverlay.Visible);
-            btnTimerVis.Text = (shown ? "隐藏悬浮窗 (" : "显示悬浮窗 (") + KeyName(7) + ")";
+            btnTimerVis.Text = (shown ? "隐藏悬浮窗" : "显示悬浮窗") + ActionKey(7);
             btnTimerVis.FlatStyle = FlatStyle.Flat;
             if (IsDark)
             {
@@ -838,7 +841,7 @@ public partial class MainForm
     void UpdateTimerActionLabel()
     {
         if (btnTimerStart == null) return;
-        btnTimerStart.Text = NeedsTimerNickname() ? "填写游戏昵称…" : (timerAutoSync ? "立即同步" : countdown.Running ? "重新计时" : "开始计时") + " (" + KeyName(6) + ")";
+        btnTimerStart.Text = NeedsTimerNickname() ? "填写游戏昵称…" : (timerAutoSync ? "立即同步" : countdown.Running ? "重新计时" : "开始计时") + ActionKey(6);
     }
 
     void UpdateTimerUi()
@@ -880,14 +883,12 @@ public partial class MainForm
                         if (string.IsNullOrWhiteSpace(mySteamName))
                             phase = "请填写昵称\r\n或手动选服";
                         else if (favList.Length == 0) phase = "请先在挤服助手中添加服务器";
-                        else if (!string.IsNullOrEmpty(timerAutoScanNote))
-                            phase = timerAutoScanNote;
-                        else
-                            phase = "正在查找所在服务器…";
+                        else phase = FollowStatus(true);
                     }
                     else
                     {
-                        phase = stRound != null && stRound.RoundTimeLeft >= 0 ? "数据过期，等待同步" :
+                        phase = timerCalibration.PossibleRestart(nowTicks) && TimerAutoSync.PhaseLabel(stRound, nowTicks).Length == 0 ? "疑似重启，等待同步" :
+                            stRound != null && stRound.Age(nowTicks) > stRound.ValidForSec ? "暂无最新数据" :
                             (stRound != null && !string.IsNullOrEmpty(stRound.RoundPhase)) ? stRound.RoundPhase : "等待状态站数据...";
                     }
                     st = phase;
@@ -923,10 +924,11 @@ public partial class MainForm
             if (timerAutoSync && st.Length == 0 && HasLiveTime())
             {
                 var liveRound = GetTimerAutoRoundState();
-                st = (liveRound.IsCachedFallback ? "缓存估算" : "已同步") + " · " + GetTimerServerShortLabel(GetTimerAutoTargetAddr())
-                    + " · " + (liveRound.Is5KMode ? "5K" : "常规") + (liveRound.RoundsLeft >= 0 ? " · 剩余 " + liveRound.RoundsLeft + " 局" : "")
-                    + "\r\n" + (string.IsNullOrEmpty(timerActiveLabel) ? "" : timerActiveLabel + " · ")
-                    + (timerShowEventPreview ? TimerAutoSync.GetTimerEventPreviewText(countdown.RemainingSeconds, liveRound) : "");
+                string preview = timerShowEventPreview ? TimerAutoSync.GetTimerEventPreviewText(countdown.RemainingSeconds, liveRound) : "";
+                string source = !IsTimerAutoFollowMode() ? "手动选服" : confirmedFollowAddr.Length == 0 ? "连接目标" : followMatch == TimerAutoSync.Match.Partial ? "昵称部分匹配" : "已同步";
+                st = (liveRound.IsCachedFallback ? "缓存估算" : source) + " · " + GetTimerServerShortLabel(GetTimerAutoTargetAddr())
+                    + " · " + (liveRound.Is5KMode ? "5K" : "常规") + (liveRound.RoundsLeft == 0 ? " · 最后一局" : liveRound.RoundsLeft > 0 ? " · 剩余 " + liveRound.RoundsLeft + " 局" : "")
+                    + "\r\n" + timerActiveLabel + (!string.IsNullOrEmpty(timerActiveLabel) && preview.Length > 0 ? " · " : "") + preview;
             }
             if (lblTimerState.Text != st) lblTimerState.Text = st;
             if (lblTimerState.ForeColor != sc) lblTimerState.ForeColor = sc;

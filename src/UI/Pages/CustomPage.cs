@@ -49,6 +49,79 @@ internal sealed class CustomPage
     MemoryStream customPreviewStream;
     PictureBox customPreviewPic;
 
+    // 文件读取和 GIF 校验可能较慢。模态等待期间卡片列表不可编辑，计时和绘制仍继续。
+    void ProcessPack(string title, Action work)
+    {
+        using (var progress = new Form { Text = title, ClientSize = new Size(352, 78), FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent, AutoScaleMode = AutoScaleMode.None, ControlBox = false, ShowInTaskbar = false })
+        {
+            Exception error = null;
+            bool finished = false;
+            progress.Controls.Add(new Label { Text = "正在检查卡片与图片，请稍候…", Left = 16, Top = 12, Width = 320 });
+            progress.Controls.Add(new ProgressBar { Style = ProgressBarStyle.Marquee, Left = 16, Top = 42, Width = 320, Height = 18 });
+            progress.FormClosing += delegate(object sender, FormClosingEventArgs e) { if (!finished && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+            progress.Shown += delegate {
+                ThreadPool.QueueUserWorkItem(delegate {
+                    try { work(); } catch (Exception ex) { error = ex; }
+                    try { progress.BeginInvoke(new MethodInvoker(delegate { finished = true; progress.DialogResult = DialogResult.OK; })); }
+                    catch (InvalidOperationException) { }
+                });
+            };
+            hostForm.ThemeDialog(progress);
+            progress.ShowDialog(hostForm);
+            if (error != null) throw new IOException(error.Message, error);
+            if (!finished) throw new IOException("素材包处理已中止");
+        }
+    }
+
+    void ExportPack(List<CustomEntry> results)
+    {
+        var cards = new List<CustomEntry>();
+        int links = 0;
+        foreach (var item in results)
+        {
+            int kind; string src;
+            if (CustomBody.ParseCustomBody(item.Body, out kind, out src) && kind == 2) { links++; continue; }
+            cards.Add(item);
+        }
+        if (cards.Count == 0) { toast.ShowText("没有可导出的文本或本地图片"); return; }
+        cards = CardPackDialog.Select(hostForm, paths, cards, null, links);
+        if (cards == null) return;
+        using (var picker = new SaveFileDialog { Title = "导出离线素材包", FileName = "RX素材包-" + DateTime.Now.ToString("yyyyMMdd") + ".rxpack", Filter = "RX 素材包|*.rxpack" })
+        {
+            if (picker.ShowDialog(hostForm) != DialogResult.OK) return;
+            try
+            {
+                if (!string.Equals(Path.GetExtension(picker.FileName), ".rxpack", StringComparison.OrdinalIgnoreCase)) throw new IOException("请使用 .rxpack 扩展名");
+                string filename = picker.FileName;
+                ProcessPack("导出素材包", delegate { CardPack.Export(filename, paths, cards); });
+                toast.ShowText("已导出 " + cards.Count + " 张卡片");
+            }
+            catch (Exception ex) { MessageBox.Show(hostForm, ex.Message, "导出失败"); }
+        }
+    }
+
+    bool ImportPack()
+    {
+        using (var picker = new OpenFileDialog { Title = "导入离线素材包", Filter = "RX 素材包|*.rxpack" })
+        {
+            if (picker.ShowDialog(hostForm) != DialogResult.OK) return false;
+            try
+            {
+                string filename = picker.FileName;
+                CardPack pack = null;
+                ProcessPack("读取素材包", delegate { pack = CardPack.Read(filename, paths, cardStore); });
+                if (pack.Links != 0) throw new InvalidDataException("请使用仅包含文本和本地图片的离线素材包。");
+                if (pack.Count == 0) { toast.ShowText("没有新卡片，已跳过 " + pack.Duplicates + " 张重复卡片"); return false; }
+                var chosen = CardPackDialog.Select(hostForm, paths, pack.Entries, pack, pack.Duplicates);
+                if (chosen == null) return false;
+                if (!pack.Import(cardStore, chosen)) throw new IOException("未能保存卡片，请检查目录权限。");
+                toast.ShowText("已导入 " + chosen.Count + " 张卡片"); return true;
+            }
+            catch (Exception ex) { MessageBox.Show(hostForm, ex.Message, "导入失败"); return false; }
+        }
+    }
+
     internal static string ExtractUrlHostShort(string url)
     {
         if (string.IsNullOrEmpty(url)) return "";
@@ -59,49 +132,85 @@ internal sealed class CustomPage
         return TextFile.Shorten(u);
     }
 
+    // 只在 UI 线程维护等待者；同一直链共享请求，滚出可视区域的卡片不再排队。
+    readonly Dictionary<string, List<CustomPhraseCard>> thumbWaiters = new Dictionary<string, List<CustomPhraseCard>>();
+    readonly Queue<string> thumbQueue = new Queue<string>();
+    int thumbBusy;
+
     void LoadRemoteThumbAsync(string url, CustomPhraseCard targetCard)
     {
-        string cachePath = paths.GetRemoteCachePath(url);
-        if (File.Exists(cachePath))
+        targetCard.ThumbPlaceholder = "加载中";
+        targetCard.Invalidate();
+        List<CustomPhraseCard> waiting;
+        if (!thumbWaiters.TryGetValue(url, out waiting))
         {
-            Bitmap cached = ImageService.CreateThumbBitmapFromFile(cachePath, 128);
-            if (cached != null)
-            {
-                if (targetCard.ThumbImage != null) targetCard.ThumbImage.Dispose();
-                targetCard.ThumbImage = cached;
-                targetCard.Invalidate();
-                return;
-            }
+            waiting = new List<CustomPhraseCard>();
+            thumbWaiters.Add(url, waiting);
+            thumbQueue.Enqueue(url);
         }
-
-        ThreadPool.QueueUserWorkItem(delegate
+        if (!waiting.Contains(targetCard))
         {
-            try
-            {
-                byte[] bytes = ImageService.DownloadRemoteImageBytes(url);
-                if (bytes == null || bytes.Length == 0) return;
+            waiting.Add(targetCard);
+            targetCard.Disposed += DetachThumbnail;
+        }
+        PumpThumbs();
+    }
+
+    void DetachThumbnail(object sender, EventArgs e)
+    {
+        var card = (CustomPhraseCard)sender;
+        card.Disposed -= DetachThumbnail;
+        var entry = card.Tag as CustomEntry;
+        int kind; string url;
+        List<CustomPhraseCard> waiting;
+        if (entry != null && CustomBody.ParseCustomBody(entry.Body, out kind, out url) && thumbWaiters.TryGetValue(url, out waiting)) waiting.Remove(card);
+    }
+
+    void PumpThumbs()
+    {
+        if (!hostForm.IsHandleCreated) return;
+        while (thumbBusy < 3 && thumbQueue.Count > 0)
+        {
+            string url = thumbQueue.Dequeue();
+            var waiting = thumbWaiters[url];
+            waiting.RemoveAll(c => c.IsDisposed);
+            if (waiting.Count == 0) { thumbWaiters.Remove(url); continue; }
+            thumbBusy++;
+            ThreadPool.QueueUserWorkItem(delegate {
+                byte[] encoded = null;
                 try
                 {
-                    Directory.CreateDirectory(paths.ImageCache);
-                    File.WriteAllBytes(cachePath, bytes);
+                    byte[] raw = imageStore.ReadCached(url);
+                    bool downloaded = raw == null;
+                    if (downloaded) raw = ImageService.DownloadRemoteImageBytes(url);
+                    using (var bmp = ImageService.CreateThumbBitmapFromBytes(raw, 128))
+                    using (var ms = new MemoryStream())
+                    {
+                        if (bmp == null) throw new InvalidDataException();
+                        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                        encoded = ms.ToArray();
+                    }
+                    if (downloaded) imageStore.CacheImage(url, raw);
                 }
-                catch { }
-                Bitmap bmp = ImageService.CreateThumbBitmapFromBytes(bytes, 128);
-                if (bmp == null) return;
+                catch (Exception ex) { Native.Log("thumbnail: " + ex.GetType().Name); }
                 hostForm.SafeBeginInvoke(delegate
                 {
-                    if (hostForm.IsDisposed || targetCard.IsDisposed)
+                    thumbBusy--;
+                    thumbWaiters.Remove(url);
+                    foreach (var card in waiting)
                     {
-                        bmp.Dispose();
-                        return;
+                        card.Disposed -= DetachThumbnail;
+                        if (card.IsDisposed) continue;
+                        var thumb = ImageService.CreateThumbBitmapFromBytes(encoded, 128);
+                        if (card.ThumbImage != null) card.ThumbImage.Dispose();
+                        card.ThumbImage = thumb;
+                        card.ThumbPlaceholder = thumb == null ? "加载失败" : "";
+                        card.Invalidate();
                     }
-                    if (targetCard.ThumbImage != null) targetCard.ThumbImage.Dispose();
-                    targetCard.ThumbImage = bmp;
-                    targetCard.Invalidate();
+                    PumpThumbs();
                 });
-            }
-            catch (Exception ex) { Native.LogWarn("custom-img-dl", ex); }
-        });
+            });
+        }
     }
 
     void DisposeCustomPreviewImage()
@@ -127,6 +236,11 @@ internal sealed class CustomPage
         catch { }
     }
 
+    void ImageSaveFailed(string body)
+    {
+        toast.ShowText(imageDialog.SaveFailureMessage(body));
+    }
+
     // 请求期间只冻结卡片编辑区，保留原卡片及删除凭证，超时可重试。
     void DeleteCloudImageInBackground(Control page, int index, string url, string delToken, Action refresh)
     {
@@ -140,7 +254,8 @@ internal sealed class CustomPage
             long refunded = 0, used = 0, quota = 0;
             string err = "";
             bool ok = false;
-            try { ok = ImageHostingService.DeleteCfImageRemote(url, delToken, out refunded, out used, out quota, out err); }
+            bool absent = false, pending = false;
+            try { ok = ImageHostingService.DeleteCfImageRemote(url, delToken, out refunded, out used, out quota, out absent, out pending, out err); }
             catch (Exception ex) { err = ex.GetType().Name; }
             hostForm.SafeBeginInvoke(delegate
             {
@@ -151,18 +266,20 @@ internal sealed class CustomPage
                     toast.ShowText("云端删除失败，卡片已保留，可重试：" + err);
                     return;
                 }
+                string status = absent ? "云端原图已不存在" : "云端原图已删除";
+                if (pending) status += "，额度待核对";
                 if (index >= cardStore.Count || cardStore[index] != original)
                 {
-                    toast.ShowText("云端原图已删除，本地条目已变化，请手动核对");
+                    toast.ShowText(status + "，本地条目已变化，请手动核对");
                     return;
                 }
-                if (!RemoveCustomEntryAt(index)) return;
+                if (!RemoveCustomEntryAt(index)) { toast.ShowText(status + "，本地卡片未能删除"); return; }
                 try { File.Delete(paths.GetRemoteCachePath(url)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 refresh();
                 hostForm.UpdateNavBadges();
-                toast.ShowText(refunded > 0 && quota > 0
+                toast.ShowText(!absent && !pending && refunded > 0 && quota > 0
                     ? string.Format("云端原图已删除（释放 {0:0.0} MB，IP 已用 {1:0.0}/{2:0} MB）", refunded / 1048576.0, used / 1048576.0, quota / 1048576.0)
-                    : "已确认云端原图不存在，卡片已删除");
+                    : status + "，卡片已删除");
             });
         });
     }
@@ -206,6 +323,9 @@ internal sealed class CustomPage
         Font btnBold = hostForm.TrackFont("Microsoft YaHei UI", 10f, FontStyle.Bold);
 
         var page = new Panel();
+        EventHandler startThumbs = delegate { PumpThumbs(); };
+        hostForm.HandleCreated += startThumbs;
+        page.Disposed += delegate { hostForm.HandleCreated -= startThumbs; thumbQueue.Clear(); thumbWaiters.Clear(); };
         page.Text = "自定义";
         page.Padding = new Padding(0);
         page.BackColor = Color.White;
@@ -223,44 +343,29 @@ internal sealed class CustomPage
         pEdit.Visible = false;
         page.Controls.Add(pEdit);
 
-        var bEdit = new Button();
-        bEdit.Text = "编辑条目";
-        bEdit.Font = btnBold;
-        bEdit.SetBounds(10, 6, 122, 34);
-        pCards.Controls.Add(bEdit);
-
-        var bAddImg = new Button();
-        bAddImg.Text = "添加图片…";
-        bAddImg.Font = btnBold;
-        bAddImg.BackColor = Color.FromArgb(232, 242, 255);
-        bAddImg.ForeColor = Color.FromArgb(20, 66, 136);
-        bAddImg.SetBounds(140, 6, 126, 34);
-        pCards.Controls.Add(bAddImg);
-
-        var addText = new Button { Text = "＋ 新建文本", Font = btnBold };
-        addText.SetBounds(274, 6, 120, 34);
-        var groups = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-        var groupMenu = new Button { Text = "分组管理 ▾" };
+        var addText = new Button { Text = "新建文本", Font = btnBold };
+        var bAddImg = new Button { Text = "添加图片", Font = ui };
+        var bEdit = new Button { Text = "编辑条目", Font = ui };
+        var groups = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 240 };
+        var groupMenu = new Button { Text = "分组与分享 ▾" };
         var listMode = new Button { Text = "列表视图" };
-        pCards.Controls.AddRange(new Control[] { addText, groups, groupMenu, listMode });
+        pCards.Controls.AddRange(new Control[] { addText, bAddImg, bEdit, groups, groupMenu, listMode });
 
         var segCardKind = new RxSegmentedControl();
         segCardKind.Items = new string[] { "全部", "文本", "图片", "收藏", "最近" };
-        segCardKind.SetBounds(500, 8, 132, 30);
         pCards.Controls.Add(segCardKind);
 
         var lblCardFilter = new Label();
-        lblCardFilter.Text = "筛选：";
-        lblCardFilter.ForeColor = Color.Gray;
-        lblCardFilter.SetBounds(640, 12, 44, 22);
+        lblCardFilter.Text = "搜索";
+        lblCardFilter.ForeColor = ThemePalette.TextPrimary;
+        lblCardFilter.TextAlign = ContentAlignment.MiddleRight;
         pCards.Controls.Add(lblCardFilter);
 
         var txtCardFilter = new TextBox();
         txtCardFilter.Font = ui;
         pCards.Search = txtCardFilter;
         pCards.NewText = addText;
-        txtCardFilter.HandleCreated += delegate { Native.SetCueBanner(txtCardFilter.Handle, "搜索标题或正文  Ctrl+F"); };
-        txtCardFilter.SetBounds(686, 8, 144, 26);
+        txtCardFilter.HandleCreated += delegate { Native.SetCueBanner(txtCardFilter.Handle, "标题、正文或分组  Ctrl+F"); };
         pCards.Controls.Add(txtCardFilter);
 
         var preview = new TextBox();
@@ -269,19 +374,20 @@ internal sealed class CustomPage
         preview.ReadOnly = true;
         preview.ScrollBars = ScrollBars.Vertical;
         preview.BorderStyle = BorderStyle.FixedSingle;
-        preview.BackColor = Color.FromArgb(250, 252, 255);
+        preview.BackColor = ThemePalette.SurfaceAlt;
+        preview.ForeColor = ThemePalette.TextPrimary;
         preview.SetBounds(10, 46, Math.Max(200, pCards.ClientSize.Width - 20), 84);
         pCards.Controls.Add(preview);
 
         customPreviewPic = new PictureBox();
         customPreviewPic.SizeMode = PictureBoxSizeMode.Zoom;
         customPreviewPic.BorderStyle = BorderStyle.FixedSingle;
-        customPreviewPic.BackColor = Color.FromArgb(248, 250, 253);
+        customPreviewPic.BackColor = ThemePalette.SurfaceAlt;
         customPreviewPic.Visible = false;
         customPreviewPic.SetBounds(Math.Max(10, pCards.ClientSize.Width - 126), 46, 116, 84);
         pCards.Controls.Add(customPreviewPic);
 
-        var flow = new CardViewport(cardStore) { AllowDrop = true };
+        var flow = new CardViewport(cardStore, hostForm.RecentCards) { AllowDrop = true };
         var undoBar = new Panel { Visible = false };
         var undo = new Button { Text = "撤销删除  Ctrl+Z" };
         var deleted = new Label { AutoEllipsis = true, UseMnemonic = false };
@@ -295,13 +401,21 @@ internal sealed class CustomPage
             int w = pCards.ClientSize.Width;
             if (w < 200) return;
             int right = w - 10;
-            txtCardFilter.SetBounds(460, 10, Math.Max(100, right - 460), 26);
-            lblCardFilter.Left = txtCardFilter.Left - 44;
+            int actionWidth = Math.Max(88, Math.Min(112, (w - 260) / 3));
+            addText.SetBounds(10, 6, actionWidth, 34);
+            bAddImg.SetBounds(addText.Right + 8, 6, actionWidth, 34);
+            bEdit.SetBounds(bAddImg.Right + 8, 6, actionWidth, 34);
+            lblCardFilter.SetBounds(bEdit.Right + 8, 6, 42, 34);
+            int searchLeft = lblCardFilter.Right + 6;
+            txtCardFilter.SetBounds(searchLeft, 23 - txtCardFilter.Height / 2, Math.Max(1, right - searchLeft), 26);
 
-            segCardKind.SetBounds(10, 48, 284, 31);
-            groups.SetBounds(306, 51, Math.Max(100, w - 542), 26);
-            groupMenu.SetBounds(w - 226, 48, 108, 30);
-            listMode.SetBounds(w - 110, 48, 100, 30);
+            // 从右侧回排固定操作，紧凑窗口优先为分组名称留出空间。
+            listMode.SetBounds(right - 92, 48, 92, 32);
+            groupMenu.SetBounds(listMode.Left - 124, 48, 116, 32);
+            int kindWidth = Math.Max(200, Math.Min(284, groupMenu.Left - 154));
+            segCardKind.SetBounds(10, 48, kindWidth, 32);
+            int groupLeft = segCardKind.Right + 8;
+            groups.SetBounds(groupLeft, 64 - groups.Height / 2, Math.Max(1, groupMenu.Left - 8 - groupLeft), 26);
             bool hasPreview = preview.TextLength > 0;
             preview.Visible = hasPreview;
             // 预览从底部展开，连续复制时不要把指针下的卡片推到下一行。
@@ -404,7 +518,9 @@ internal sealed class CustomPage
             flow.Filter(txtCardFilter.Text.Trim(), segCardKind.SelectedIndex, reset);
             layoutCardsTop();
         };
-        bool fillingGroups = false, rememberRecent = true;
+        bool fillingGroups = false;
+        Action recentChanged = delegate { if (segCardKind.SelectedIndex == 4) applyFilter(false); };
+        hostForm.RecentCardsChanged += recentChanged;
         Action rebuildCards = delegate
         {
             fillingGroups = true;
@@ -439,6 +555,7 @@ internal sealed class CustomPage
         page.Disposed += delegate
         {
             expiry.Dispose(); cardStore.FinishRemoval();
+            hostForm.RecentCardsChanged -= recentChanged;
             if (hostForm.RefreshCardView == syncView) hostForm.RefreshCardView = null;
         };
         Action<int, CustomEntry> remove = delegate(int index, CustomEntry entry)
@@ -494,8 +611,19 @@ internal sealed class CustomPage
                 });
             }
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("清空最近使用", null, delegate { flow.Recent.Clear(); applyFilter(true); });
-            menu.Items.Add(rememberRecent ? "本次运行暂停记录" : "恢复最近使用记录", null, delegate { rememberRecent = !rememberRecent; });
+            menu.Items.Add("批量移动卡片…", null, delegate {
+                if (CardGroupsDialog.Show(hostForm, cardStore, flow.Group)) rebuildCards();
+            });
+            menu.Items.Add("选择卡片导出…", null, delegate {
+                if (debounce.Enabled) applyFilter(true);
+                ExportPack(flow.MatchingCards());
+            });
+            menu.Items.Add("导入素材包…", null, delegate {
+                if (!ImportPack()) return;
+                flow.Group = null; segCardKind.SetSelectedSilent(0); txtCardFilter.Clear(); rebuildCards(); hostForm.UpdateNavBadges();
+            });
+            menu.Items.Add("清空卡片最近记录", null, delegate { hostForm.ClearRecentCards(); }).Enabled = hostForm.RecentCards.Count > 0;
+            menu.Items.Add(hostForm.RememberCards ? "本次运行暂停记录卡片" : "恢复记录卡片", null, delegate { hostForm.RememberCards = !hostForm.RememberCards; });
             menu.Show(groupMenu, new Point(0, groupMenu.Height));
         };
         addText.Click += delegate
@@ -551,15 +679,13 @@ internal sealed class CustomPage
                 }
             };
             card.Disposed += delegate { hostForm.ForgetOrigColors(card); };
-            card.TitleText = cardStore[idx].Title;
+            card.TitleText = (entry.Shortcut == 0 ? "" : "[" + MainForm.CardKeyName(entry.Shortcut) + "] ") + entry.Title;
             card.StripeColor = stripePalette[idx % stripePalette.Length];
 
             if (!isImg)
             {
-                bool hasDyn = rawBody.IndexOf("{target}", StringComparison.Ordinal) >= 0 || rawBody.IndexOf('^') >= 0;
                 bool multiLn = rawBody.IndexOf('\n') >= 0;
                 card.BodyText = rawBody;
-                card.HasTargetPlaceholder = hasDyn;
                 card.IsMultiLine = multiLn;
                 string tipText = rawBody;
                 if (tipText.Length > 600) tipText = tipText.Substring(0, 600) + " …";
@@ -584,7 +710,7 @@ internal sealed class CustomPage
                 }
                 card.CustomBadgeText = gif ? "本地 GIF" : "本地图片";
                 card.CustomBadgeTone = gif ? 2 : 0;
-                card.ThumbPlaceholder = exists ? "图" : "缺失";
+                card.ThumbPlaceholder = exists ? "无法预览" : "缺失";
                 if (!exists)
                     card.BodyText = "本地文件已丢失";
                 else if (gif)
@@ -611,13 +737,7 @@ internal sealed class CustomPage
 
             Action<bool> copy = delegate(bool bitmap)
             {
-                if (idx >= cardStore.Count || cardStore[idx] != entry || !hostForm.CopyCustomEntry(entry.Title, entry.Body, bitmap)) return;
-                if (rememberRecent)
-                {
-                    flow.Recent.Remove(entry.Id); flow.Recent.Insert(0, entry.Id);
-                    if (flow.Recent.Count > 50) flow.Recent.RemoveAt(50);
-                    if (segCardKind.SelectedIndex == 4) applyFilter(false);
-                }
+                if (idx >= cardStore.Count || cardStore[idx] != entry || !hostForm.CopyCustomEntry(entry.Title, entry.Body, bitmap, entry.Id)) return;
                 showPreviewForBody(entry.Body);
             };
             card.Click += delegate { copy(false); };
@@ -639,6 +759,19 @@ internal sealed class CustomPage
                 }
                 moveTo.DropDownItems.Add("新建分组…", null, delegate { assign(askGroup("")); });
                 menu.Items.Add(moveTo);
+                if (entry.Shortcut == 0)
+                {
+                    menu.Items.Add("设置直接粘贴快捷键…", null, delegate { if (hostForm.ChangeCardKey(entry, false, null, true)) rebuildCards(); });
+                    menu.Items.Add("设置仅复制快捷键…", null, delegate { if (hostForm.ChangeCardKey(entry, false)) rebuildCards(); });
+                }
+                else
+                {
+                    menu.Items.Add("修改快捷键 · " + MainForm.CardKeyName(entry.Shortcut), null,
+                        delegate { if (hostForm.ChangeCardKey(entry, false)) rebuildCards(); });
+                    menu.Items.Add(entry.Paste ? "改为仅复制" : "改为直接粘贴（不发送）", null,
+                        delegate { if (hostForm.ChangeCardKey(entry, false, null, !entry.Paste)) rebuildCards(); });
+                }
+                if (entry.Shortcut != 0) menu.Items.Add("移除快捷键", null, delegate { if (hostForm.ChangeCardKey(entry, true)) rebuildCards(); });
 
                 if (!isImg)
                 {
@@ -660,7 +793,7 @@ internal sealed class CustomPage
                                 if (tr.Length > 0) nonEmpty.Add(tr);
                             }
                             string joined = string.Join("; ", nonEmpty.ToArray());
-                            hostForm.CopyToClipboard(cardStore[idx].Title + " (串联)", joined);
+                            if (hostForm.CopyToClipboard(entry.Title + " (串联)", joined)) hostForm.RememberCardCopy(entry.Id);
                         };
                         menu.Items.Add(mChain);
                     }
@@ -689,7 +822,7 @@ internal sealed class CustomPage
                             string nt, nb;
                             if (imageDialog.ShowCustomImageDialog(cardStore[idx].Title, cardStore[idx].Body, "", true, out nt, out nb))
                             {
-                                if (!cardStore.Update(idx, nt, nb)) { toast.ShowText("保存失败，请检查目录权限"); return; }
+                                if (!cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
                                 rebuildCards();
                                 hostForm.UpdateNavBadges();
                                 showPreviewForBody(nb);
@@ -705,9 +838,9 @@ internal sealed class CustomPage
                         try
                         {
                             if (File.Exists(full))
-                                System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + full + "\"");
+                                using (System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + full + "\"")) { }
                             else if (Directory.Exists(paths.Images))
-                                System.Diagnostics.Process.Start("explorer.exe", paths.Images);
+                                using (System.Diagnostics.Process.Start("explorer.exe", paths.Images)) { }
                         }
                         catch { }
                     };
@@ -719,7 +852,7 @@ internal sealed class CustomPage
                         string nt, nb;
                         if (imageDialog.ShowCustomImageDialog(cardStore[idx].Title, cardStore[idx].Body, out nt, out nb))
                         {
-                            if (!cardStore.Update(idx, nt, nb)) { toast.ShowText("保存失败，请检查目录权限"); return; }
+                            if (!cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
                             rebuildCards();
                             hostForm.UpdateNavBadges();
                             if (toast != null) toast.ShowText("已保存：" + nt);
@@ -729,7 +862,6 @@ internal sealed class CustomPage
                 }
                 else
                 {
-                    bool gif = ImageService.IsGifSource(imgSrc);
                     var mMain = new ToolStripMenuItem("复制直链");
                     mMain.Click += delegate { copy(false); };
                     menu.Items.Add(mMain);
@@ -738,41 +870,27 @@ internal sealed class CustomPage
                     mStatic.Click += delegate { copy(true); };
                     menu.Items.Add(mStatic);
 
-                    if (!gif)
+                    if (card.ThumbImage == null && card.ThumbPlaceholder == "加载失败")
+                        menu.Items.Add("重试加载缩略图", null, delegate { LoadRemoteThumbAsync(imgSrc, card); });
+                    Action<bool> saveOffline = delegate(bool replace)
                     {
-                        var mToLocal = new ToolStripMenuItem("转为本地保存");
-                        mToLocal.Click += delegate
+                        try
                         {
-                            string cp = paths.GetRemoteCachePath(imgSrc);
-                            ThreadPool.QueueUserWorkItem(delegate
-                            {
-                                try
-                                {
-                                    byte[] raw = File.Exists(cp) ? ImageService.ReadLocalImage(cp) : ImageService.DownloadRemoteImageBytes(imgSrc);
-                                    if (raw == null || raw.Length == 0) throw new Exception("无法获取图片数据");
-                                    string rel = imageStore.SaveImageBytesToStore(raw, "converted.png");
-                                    hostForm.SafeBeginInvoke(delegate
-                                    {
-                                        if (!page.IsDisposed && idx < cardStore.Count && cardStore[idx] == entry)
-                                        {
-                                            if (!cardStore.Update(idx, entry.Title, CustomBody.BuildLocalImageBody(rel))) { toast.ShowText("保存失败，请检查目录权限"); return; }
-                                            rebuildCards();
-                                            showPreviewForBody(cardStore[idx].Body);
-                                            if (toast != null) toast.ShowText("已转为本地保存：" + cardStore[idx].Title);
-                                        }
-                                    });
-                                }
-                                catch (Exception ex)
-                                {
-                                    hostForm.SafeBeginInvoke(delegate
-                                    {
-                                        if (toast != null) toast.ShowText("转存本地失败：" + ex.Message);
-                                    });
-                                }
+                            byte[] raw = null;
+                            ProcessPack("保存离线图片", delegate {
+                                raw = imageStore.ReadCached(imgSrc) ?? ImageService.DownloadRemoteImageBytes(imgSrc);
                             });
-                        };
-                        menu.Items.Add(mToLocal);
-                    }
+                            if (page.IsDisposed || !cardStore.SaveOfflineCopy(entry, raw, replace))
+                            { toast.ShowText("保存失败，原卡片已保留"); return; }
+                            rebuildCards(); hostForm.UpdateNavBadges();
+                            toast.ShowText((replace ? "已转为本地图片" : "已创建离线副本，原直链已保留")
+                                + (ImageService.IsGifBytes(raw) ? " · GIF 复制时仅取首帧" : ""));
+                        }
+                        catch (Exception ex) { toast.ShowText("保存离线图片失败：" + ex.Message); }
+                    };
+                    menu.Items.Add("另存为离线卡片", null, delegate { saveOffline(false); });
+                    if (CustomBody.ExtractCustomDeleteToken(entry.Body).Length == 0)
+                        menu.Items.Add("转为本地保存", null, delegate { saveOffline(true); });
 
                     var mEditImg = new ToolStripMenuItem("编辑…");
                     mEditImg.Click += delegate
@@ -780,7 +898,7 @@ internal sealed class CustomPage
                         string nt, nb;
                         if (imageDialog.ShowCustomImageDialog(cardStore[idx].Title, cardStore[idx].Body, out nt, out nb))
                         {
-                            if (!cardStore.Update(idx, nt, nb)) { toast.ShowText("保存失败，请检查目录权限"); return; }
+                            if (!cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
                             rebuildCards();
                             hostForm.UpdateNavBadges();
                             if (toast != null) toast.ShowText("已保存：" + nt);
@@ -840,7 +958,7 @@ internal sealed class CustomPage
             string nt, nb;
             if (imageDialog.ShowCustomImageDialog("", "", prefillFile ?? "", false, out nt, out nb))
             {
-                if (!cardStore.Append(nt, nb, flow.Group ?? "")) { toast.ShowText("保存失败，请检查目录权限"); return; }
+                if (!cardStore.Append(nt, nb, flow.Group ?? "")) { ImageSaveFailed(nb); return; }
                 segCardKind.SetSelectedSilent(0); txtCardFilter.Clear();
                 rebuildCards();
                 hostForm.UpdateNavBadges();
@@ -907,7 +1025,7 @@ internal sealed class CustomPage
         }
         else if (cardStore.Count == 0 && !File.Exists(paths.Custom))
         {
-            cardStore.Append("示例快捷文本", "点击左上角「⚙ 编辑条目」即可修改或新增你常用的快捷发言、公告或备忘（单击卡片自动复制到剪贴板）");
+            cardStore.Append("示例快捷文本", "点击「新建文本」添加常用发言、公告或备忘，点击「编辑条目」修改内容。单击卡片即可复制到剪贴板。");
         }
         flow.ListMode = hostForm.CardListMode;
         listMode.Text = flow.ListMode ? "卡片视图" : "列表视图";

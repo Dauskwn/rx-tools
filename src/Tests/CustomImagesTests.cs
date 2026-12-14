@@ -18,8 +18,185 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
+    static void TestCardRecovery(Action<string, bool, string> chk, string tmpDir)
+    {
+        var paths = new AppPaths(Path.Combine(tmpDir, "card-recovery"));
+        Directory.CreateDirectory(paths.Root);
+        var cards = new CustomStore(paths);
+        cards.Load();
+        int key = 112 * 16;
+        bool ready = cards.Append("甲", "正文") && cards.Append("乙", "内容")
+            && cards.Organize(0, "常用", true, false) && cards.SetShortcut(cards[0], key);
+        chk("卡片恢复准备", ready, "");
+        if (!ready) return;
+        string id = cards[0].Id;
+        string meta = Path.Combine(paths.Root, CustomStore.MetaName);
+        string valid = File.ReadAllText(meta);
+        File.Copy(meta, meta + ".previous", true);
+        File.WriteAllText(meta, "错配");
+        cards.Load();
+        bool failed = !CustomStore.SavePair(paths.Root, "未提交", delegate { return false; });
+        chk("正文保存失败时回滚到匹配的副本", failed && File.ReadAllText(meta) == valid
+            && File.ReadAllText(meta + ".previous") == valid, "");
+        File.WriteAllText(meta, "错配");
+        bool saved = cards.Update(0, "甲", "修改");
+        cards.Load();
+        chk("从副本恢复后保存仍保留原副本和卡片属性", saved && cards.Count == 2
+            && File.ReadAllText(meta + ".previous") == valid && cards[0].Id == id
+            && cards[0].Starred && cards[0].Group == "常用" && cards[0].Shortcut == key, "");
+        if (cards.Count != 2) return;
+        bool conflict = cards.RemoveAt(0, true) && cards.SetShortcut(cards[0], key);
+        bool blocked;
+        using (File.Open(meta, FileMode.Open, FileAccess.Read, FileShare.None)) blocked = !cards.UndoRemoval();
+        chk("撤销写入失败后解除冲突重试保留原快捷键", conflict && blocked && cards.Count == 1
+            && cards.SetShortcut(cards[0], 0) && cards.UndoRemoval() && cards[0].Id == id && cards[0].Shortcut == key, "");
+        File.WriteAllText(paths.Custom, "外部\u0001编辑\u0002");
+        cards.Load();
+        chk("外部编辑不套用错配属性且仍能保存", !cards.ReadFailed && cards.Count == 1
+            && cards[0].Body == "编辑" && cards.Shortcuts.Count == 0 && cards.Append("新增", "正文"), "");
+    }
+
+    static void TestCardBatchAndPack(Action<string, bool, string> chk, string tmpDir)
+    {
+        TestOfflineCopy(chk, tmpDir);
+        TestCardRecovery(chk, tmpDir);
+        var source = new AppPaths(Path.Combine(tmpDir, "m1-source"));
+        var target = new AppPaths(Path.Combine(tmpDir, "m1-target"));
+        Directory.CreateDirectory(source.Images);
+        Directory.CreateDirectory(target.Root);
+        string png = Path.Combine(source.Images, "sample.png");
+        using (var bitmap = new Bitmap(4, 3))
+        {
+            bitmap.SetPixel(1, 2, Color.Blue);
+            bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        var store = new CustomStore(source);
+        store.Load();
+        var text = new CustomEntry("文字", "离线测试", null, "原组", true);
+        var image = new CustomEntry("图片", CustomBody.BuildLocalImageBody(@"custom-images\sample.png"));
+        bool added = store.AppendBatch(new List<CustomEntry> { text, image });
+        chk("M1 批量追加文字和本地 PNG", added && store.Count == 2, "");
+        if (!added || store.Count != 2) return;
+        var ids = new List<string> { store[0].Id, store[1].Id };
+        int shortcut = 0x31 * 16 + 1;
+        chk("Alt+1 和字母键使用前台专用热键，不占用侧键或粘贴组合", ReserveCardKey(shortcut) && ReserveCardKey(0x41 * 16)
+            && !ReserveCardKey(5 * 16) && !ReserveCardKey(0x56 * 16 + 2), "");
+        chk("卡片单键和组合键可用，拒绝重复绑定", store.Organize(0,"原组",true,false) && store.SetShortcut(store[0],shortcut)
+            && !store.SetShortcut(store[1],shortcut) && store.SetShortcut(store[1],0x41 * 16), "");
+        bool savedButtons = true;
+        foreach (int binding in new[] { 4 * 16, 5 * 16 + 2, 6 * 16, 0x2D * 16, 0xBA * 16, 0x6B * 16, 0x87 * 16 })
+        {
+            savedButtons &= store.SetShortcut(store[1], binding, true);
+            store.Load();
+            savedButtons &= store[1].Shortcut == binding && store[1].Paste && store[1].Id == ids[1];
+        }
+        chk("中键、侧键、Insert、标点、小键盘与 F24 绑定重载并可解绑", savedButtons && store.SetShortcut(store[1], 0)
+            && !store[1].Paste && !store.SetShortcut(store[1], 0x11 * 16) && !store.SetShortcut(store[1], 0x1B * 16), "");
+        store.Load();
+        chk("原卡片快捷键只复制，直接粘贴按卡片启用", !store[0].Paste && store.SetShortcut(store[0], shortcut, true), "");
+        bool moved = store.AssignGroup(ids, "新组");
+        store.Load();
+        chk("M1 批量移组重载后保留 ID 和星标", moved && store.Count == 2
+            && store[0].Id == ids[0] && store[1].Id == ids[1] && ids[0] != ids[1]
+            && store[0].Starred && store[0].Shortcut == shortcut && store[0].Paste && !store[1].Starred && store[0].Group == "新组" && store[1].Group == "新组", "");
+        var window = new IntPtr(123);
+        chk("直接粘贴松键前切窗、超时或剪贴板改变均取消", CanPasteCard(window,window,10,20,7,7)
+            && !CanPasteCard(window,IntPtr.Zero,10,20,7,7) && !CanPasteCard(window,window,21,20,7,7)
+            && !CanPasteCard(window,window,10,20,7,8), "");
+        bool rejected = !store.AssignGroup(new List<string> { ids[0], Guid.NewGuid().ToString("N") }, "错误组");
+        bool unchanged = store.Count == 2 && store[0].Group == "新组" && store[1].Group == "新组";
+        store.Load();
+        chk("M1 无效 ID 不部分移动内存或磁盘记录", rejected && unchanged && store.Count == 2
+            && store[0].Group == "新组" && store[1].Group == "新组", "");
+        if (store.Count != 2) return;
+
+        string file = Path.Combine(tmpDir, "m1.rxpack");
+        CardPack.Export(file, source, new List<CustomEntry> { store[0], store[1] });
+        File.Delete(png);
+        var dest = new CustomStore(target);
+        dest.Load();
+        var pack = CardPack.Read(file, target, dest);
+        var subsetPaths = new AppPaths(Path.Combine(tmpDir, "pack-subset"));
+        Directory.CreateDirectory(subsetPaths.Root);
+        var subset = new CustomStore(subsetPaths);
+        subset.Load();
+        var selectable = CardPack.Read(file, subsetPaths, subset);
+        using (var picture = CardPack.Preview(subsetPaths, selectable, selectable.Entries[1]))
+            chk("素材包图片预览不写盘", picture != null && picture.Width == 4 && !Directory.Exists(subsetPaths.Images), "");
+        chk("空选和外部卡片无法写入素材包目标目录", !selectable.Import(subset, new CustomEntry[0])
+            && !selectable.Import(subset, new[] { store[0] }) && !File.Exists(subsetPaths.Custom), "");
+        chk("只选文本时不释放包内图片", selectable.Import(subset, new[] { selectable.Entries[0] }) && subset.Count == 1
+            && subset[0].Body == text.Body && !Directory.Exists(subsetPaths.Images), "");
+        var remainder = CardPack.Read(file, subsetPaths, subset);
+        chk("再次导入只列出此前未勾选的图片", remainder.Count == 1 && remainder.Duplicates == 1
+            && remainder.Import(subset, remainder.Entries) && subset.Count == 2 && Directory.GetFiles(subsetPaths.Images).Length == 1, "");
+        chk("M1 离线素材包预览", pack.Count == 2 && pack.Duplicates == 0 && pack.Links == 0 && dest.Count == 0, "");
+        bool imported = pack.Import(dest);
+        dest.Load();
+        chk("M1 跨目录导入两条素材", imported && dest.Count == 2, "");
+        if (dest.Count != 2) return;
+        int t = dest[0].Title == text.Title ? 0 : 1;
+        chk("M1 离线文字内容一致且不携带星标与热键", dest[t].Title == text.Title && dest[t].Body == text.Body && !dest[t].Starred && dest[t].Shortcut == 0, "");
+        int kind;
+        string path;
+        bool valid = CustomBody.ParseCustomBody(dest[1 - t].Body, out kind, out path) && kind == 1;
+        string local = valid ? target.ResolveLocalImagePath(path) : null;
+        bool matches = false;
+        if (File.Exists(local))
+            using (var copy = new Bitmap(local))
+                matches = copy.Width == 4 && copy.Height == 3 && copy.GetPixel(1, 2).ToArgb() == Color.Blue.ToArgb();
+        chk("M1 删除源图后仍可从目标目录读取 PNG", matches, path);
+
+        string id = dest[t].Id;
+        bool edited = dest.Organize(t, "本地组", false, false);
+        var repeat = CardPack.Read(file, target, dest);
+        chk("M1 重复素材全部跳过", repeat.Duplicates == 2 && repeat.Count == 0, "");
+        repeat.Import(dest);
+        dest.Load();
+        chk("M1 重复导入不覆盖本地分组", edited && dest.Count == 2 && dest[t].Id == id
+            && dest[t].Group == "本地组" && dest[t].Body == text.Body, "");
+        byte[] original = File.ReadAllBytes(file);
+        bool blocked = false;
+        try { CardPack.Export(file, source, new List<CustomEntry> { new CustomEntry("直链", CustomBody.BuildUrlImageBody("https://example.invalid/i.png","private-token")) }); }
+        catch (InvalidDataException) { blocked = true; }
+        chk("M1 拒绝携带图床凭证，保留已有包", blocked && Sha256File(file) == Sha256Bytes(original), "");
+        original[12] ^= 1; File.WriteAllBytes(file, original); blocked = false;
+        try { CardPack.Read(file, target, dest); } catch (InvalidDataException) { blocked = true; }
+        chk("M1 拒绝被篡改的包，未改现有卡片", blocked && dest.Count == 2, "");
+    }
+
+    static void TestOfflineCopy(Action<string, bool, string> chk, string tmpDir)
+    {
+        var paths = new AppPaths(Path.Combine(tmpDir, "offline-copy"));
+        Directory.CreateDirectory(paths.ImageCache);
+        var images = new ImageStore(paths);
+        var cards = new CustomStore(paths);
+        cards.Load();
+        const string url = "https://example.invalid/sample.gif";
+        string body = CustomBody.BuildUrlImageBody(url, "test-private-token");
+        byte[] gif = Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+        string cache = paths.GetRemoteCachePath(url);
+        File.WriteAllText(cache, "broken");
+        chk("损坏缓存不当作原图，可用完整图片重建", images.ReadCached(url) == null && images.CacheImage(url, gif)
+            && Convert.ToBase64String(images.ReadCached(url)) == Convert.ToBase64String(gif), "");
+        if (!cards.Append("动图", body, "示例组")) { chk("离线副本准备", false, ""); return; }
+        var original = cards[0];
+        chk("保留直链删除凭证，不允许直接替换或保存损坏副本", !cards.SaveOfflineCopy(original, gif, true)
+            && !cards.SaveOfflineCopy(original, new byte[4], false) && cards.Count == 1 && cards[0] == original, "");
+        using (File.Open(paths.Custom, FileMode.Open, FileAccess.Read, FileShare.None))
+            chk("离线卡片保存失败回收新文件", !cards.SaveOfflineCopy(original, gif, false) && Directory.GetFiles(paths.Images).Length == 0, "");
+        bool saved = cards.SaveOfflineCopy(original, gif, false);
+        File.Delete(cache);
+        cards.Load();
+        int kind; string src;
+        chk("删除缓存后离线 GIF 仍完整，原直链和凭证保留", saved && cards.Count == 2 && cards[0].Body == body && cards[1].Group == "示例组"
+            && cards[1].Id != cards[0].Id && CustomBody.ParseCustomBody(cards[1].Body, out kind, out src) && kind == 1
+            && src.EndsWith(".gif") && Convert.ToBase64String(File.ReadAllBytes(paths.ResolveLocalImagePath(src))) == Convert.ToBase64String(gif), "");
+    }
+
     static void TestCustomImages(Action<string, bool, string> chk, string tmpDir)
     {
+        TestCardBatchAndPack(chk, tmpDir);
         var viewportPaths = new AppPaths(Path.Combine(tmpDir, "card-viewport"));
         Directory.CreateDirectory(viewportPaths.Root);
         var records = new StringBuilder();
@@ -43,6 +220,15 @@ public partial class MainForm
             foreach (Control child in view.Controls)
                 if (child is CustomPhraseCard) edited = ((CustomPhraseCard)child).TitleText == "修改后的标题";
             chk("筛选结果中的同位置条目修改后刷新卡片", edited && view.Controls.Count == 3, "");
+            viewportStore.Append("示例链接", CustomBody.BuildUrlImageBody("https://example.invalid/sample.png", "hidden-delete-key"), "演示分组");
+            view.Filter("hidden-delete-key", 0, true);
+            bool hiddenToken = view.Controls.Count == 2;
+            view.Filter("演示分组", 2, true);
+            chk("卡片筛选支持图片分组，排除删除凭证", hiddenToken && view.Controls.Count == 3, "");
+            view.Filter("示例149", 1, true);
+            var exportRows = view.MatchingCards();
+            view.Filter("", 0, true);
+            chk("导出快照仅含筛选命中项且不受后续筛选影响", exportRows.Count == 1 && exportRows[0] == viewportStore[149], "");
         }
         // ---- 12. 自定义文案图片 / GIF 协议与兼容截断解析 ----
         int pk0, pk1, pk2, pk3;
@@ -168,6 +354,18 @@ public partial class MainForm
             string.Format("tk={0} upTok={1} del1={2} del3={3}", tkVal, upTok, delOk1, delErr3));
 
         chk("删图不接受仅有 ok 的响应", !ImageHostingService.ParseCfImageDeleteResult("{\"ok\":true}",
+            out delRef3, out delUsed3, out delQuota3, out delAlr3, out delErr3), "");
+        bool quotaPending;
+        chk("额度待核对仍保留上传凭证", ImageHostingService.ParseCfImageUploadResult(
+            "{\"ok\":true,\"url\":\"https://example.invalid/a.gif\",\"delToken\":\"abc\",\"quotaPending\":true}",
+            out upTok, out upUsed, out upQuota, out upDedup, out quotaPending, out upErr) != ""
+            && quotaPending && upTok == "abc", upErr);
+        chk("已删但额度待核对不是原图不存在", ImageHostingService.ParseCfImageDeleteResult(
+            "{\"ok\":true,\"deleted\":true,\"quotaPending\":true,\"refundedBytes\":0}",
+            out delRef3, out delUsed3, out delQuota3, out delAlr3, out quotaPending, out delErr3)
+            && !delAlr3 && quotaPending, delErr3);
+        chk("拒绝矛盾的删图状态", !ImageHostingService.ParseCfImageDeleteResult(
+            "{\"ok\":true,\"deleted\":true,\"alreadyDeleted\":true}",
             out delRef3, out delUsed3, out delQuota3, out delAlr3, out delErr3), "");
         bool rejectedSize = false;
         try { ImageService.CheckImageDimensions(9000, 9000); } catch (InvalidDataException) { rejectedSize = true; }

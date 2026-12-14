@@ -177,6 +177,9 @@ public class BufferedListView : ListView
         e.DrawDefault = false;
     }
 
+    protected virtual int DrawRowPrefix(Graphics g, ListViewItem item, Rectangle cell, int textLeft) { return textLeft; }
+    protected virtual string CellText(ListViewItem.ListViewSubItem item, int column, int width) { return item.Text ?? ""; }
+
     protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e)
     {
         bool dark = MainForm.IsDark;
@@ -230,6 +233,7 @@ public class BufferedListView : ListView
             }
             textLeft = cell.X + 25;
         }
+        if (e.ColumnIndex == 0) textLeft = DrawRowPrefix(e.Graphics, e.Item, cell, textLeft);
 
         if (e.SubItem == null) return;
         Color cellBg = e.SubItem.BackColor;
@@ -281,7 +285,7 @@ public class BufferedListView : ListView
 
         int padRight = 8;
         Rectangle tr = new Rectangle(textLeft, cell.Y, Math.Max(4, cell.Right - padRight - textLeft), cell.Height);
-        TextRenderer.DrawText(e.Graphics, e.SubItem.Text ?? "", f, tr, fg, flags);
+        TextRenderer.DrawText(e.Graphics, CellText(e.SubItem, e.ColumnIndex, tr.Width), f, tr, fg, flags);
     }
 }
 
@@ -644,6 +648,8 @@ public class WrapList : Control
     int ViewWidth { get { return Math.Max(60, ClientSize.Width - BarWidth); } }
     internal int TestViewWidth { get { return ViewWidth; } }
     internal int TestHitTest(int y) { return HitTest(y); }
+    internal int RowAt(Point pt) { return ClientRectangle.Contains(pt) && !InBar(pt.X) ? HitTest(pt.Y) : -1; }
+    internal bool TextTips { set { hover.Active = value; } }
 
     public bool IsRowHidden(int index)
     {
@@ -759,6 +765,21 @@ public class WrapList : Control
         return true;
     }
 
+    string DisplayNote(int index)
+    {
+        return index < Notes.Length && !string.IsNullOrEmpty(Notes[index]) ? "| " + Notes[index] : "";
+    }
+
+    internal int SectionCount(int index)
+    {
+        return IsCollapsible(index) ? childItemCount[index] : 0;
+    }
+
+    internal int SectionIndent(int index)
+    {
+        return IsCollapsible(index) && parentMajor[index] >= 0 ? 22 : 0;
+    }
+
     void RebuildHierarchy(bool preserveCollapsed, bool[] oldCollapsed)
     {
         int n = Labels.Length;
@@ -778,6 +799,7 @@ public class WrapList : Control
         visOrder = new int[n];
         visCount = 0;
 
+        int sectionCount = 0;
         int curMajor = -1;
         int curMinor = -1;
         for (int i = 0; i < n; i++)
@@ -825,6 +847,7 @@ public class WrapList : Control
             }
             childItemCount[i] = items;
             canCollapse[i] = (items > 0);
+            if (canCollapse[i]) sectionCount++;
         }
 
         if (preserveCollapsed && oldCollapsed != null && oldCollapsed.Length == n)
@@ -838,7 +861,7 @@ public class WrapList : Control
                 }
             }
         }
-        else if (DefaultCollapsed)
+        else if (DefaultCollapsed && sectionCount > 1)
         {
             for (int i = 0; i < n; i++)
             {
@@ -976,8 +999,8 @@ public class WrapList : Control
         bool isCol = isHd && i < canCollapse.Length && canCollapse[i];
         bool isInfoNote = isHd && !isCol && !isMajor;
         Font f = isMajor ? majorFont : (isInfoNote ? bannerFont : (isHd ? HeadFont : Font));
-        int leftPad = isInfoNote ? 58 : (isHd ? 14 : (measuredWithPin ? 32 : 18));
-        int tw = w - (isInfoNote ? 76 : (isHd ? (isCol ? 146 : 38) : (leftPad + 18)));
+        int leftPad = isInfoNote ? 58 : (isHd ? 14 + SectionIndent(i) : (measuredWithPin ? 32 : 18));
+        int tw = w - leftPad - (isCol ? 132 : isMajor ? 24 : 18);
         if (tw < 60) tw = 60;
         string text = isMajor ? rawText.Substring(1).Trim() : rawText;
 
@@ -998,7 +1021,7 @@ public class WrapList : Control
         }
 
         // 标题旁的注解可能换 2~4 行：短注解必单行且不超基线行高，跳过测量
-        string nt = (!isHd && i < Notes.Length) ? (Notes[i] ?? "") : "";
+        string nt = isHd ? "" : DisplayNote(i);
         bool noteShortFast = false;
         bool noteOneMeasured = false;
         int noteW = 0;
@@ -1642,7 +1665,8 @@ public class WrapList : Control
                                 {
                                     Brush hb = isMajor ? (isHeadHov ? majorHoverBg : majorBg) : (isHeadHov ? headHoverBg : headBg);
                                     e.Graphics.FillRectangle(hb, bgRect);
-                                    Native.FillRoundedRect(e.Graphics, headAccent, new Rectangle(2, y + 6, 3, Math.Max(4, h - 12)), 2);
+                                    int indent = SectionIndent(i);
+                                    Native.FillRoundedRect(e.Graphics, headAccent, new Rectangle(2 + indent, y + 6, isMajor ? 5 : 3, Math.Max(4, h - 12)), 2);
                                 }
                                 else if (i == Sel)
                                 {
@@ -1670,7 +1694,7 @@ public class WrapList : Control
                                     c = isMajor ? Color.FromArgb(20, 52, 96) : (isHd ? Color.FromArgb(8, 88, 160)
                                         : (i == Sel ? Color.FromArgb(12, 34, 64) : Color.FromArgb(30, 41, 59)));
                                 }
-                                int leftPad = isInfoNote ? 58 : (isHd ? 14 : 18);
+                                int leftPad = isInfoNote ? 58 : (isHd ? 14 + SectionIndent(i) : 18);
 
                                 int rightReserve = isCol ? 132 : (isInfoNote ? 18 : 14);
                                 if (isCol)
@@ -1753,6 +1777,7 @@ public class WrapList : Control
 
                                 if (!isHd && i < Notes.Length && !string.IsNullOrEmpty(Notes[i]) && i < labelOneW.Length)
                                 {
+                                    string displayNote = DisplayNote(i);
                                     int below = noteBelow[i];
                                     int nx = r.X + leftPad + (below > 0 ? 0 : labelOneW[i] + 10);
                                     int nw = r.Right - rightReserve - nx - 6;
@@ -1761,13 +1786,13 @@ public class WrapList : Control
                                         Color muted = dark ? Color.FromArgb(171, 184, 202) : Color.FromArgb(93, 107, 127);
                                         int top = below > 0 ? below : noteSingleLine[i] ? Math.Max(4, (h - noteFont.Height) / 2) : 5;
                                         var noteRect = new Rectangle(nx, r.Y + top, nw, h - top - 3);
-                                        if (noteSingleLine[i]) DrawHighlightedTitle(e.Graphics, Notes[i], noteFont, noteRect, muted, true, true);
+                                        if (noteSingleLine[i]) DrawHighlightedTitle(e.Graphics, displayNote, noteFont, noteRect, muted, true, true);
                                         else
                                         {
                                             foreach (string token in HighlightTokens)
                                                 if (token.Length > 0 && Notes[i].IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
                                                 { muted = ThemePalette.AccentSoftFg; using (var hit = new SolidBrush(ThemePalette.AccentSoft)) e.Graphics.FillRectangle(hit, noteRect); break; }
-                                            TextRenderer.DrawText(e.Graphics, Notes[i], noteFont, noteRect, muted,
+                                            TextRenderer.DrawText(e.Graphics, displayNote, noteFont, noteRect, muted,
                                                 TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
                                         }
                                     }
@@ -2237,6 +2262,19 @@ public class WrapList : Control
 
 public class Toast : Form
 {
+    internal Form AvoidWindow;
+
+    internal static Point AvoidTimer(Rectangle screen, Rectangle message, Rectangle timer)
+    {
+        if (timer.IsEmpty) return message.Location;
+        timer.Inflate(16, 16);
+        if (!message.IntersectsWith(timer)) return message.Location;
+        // 优先横向让开游戏顶部的原生计时，长消息才改到下方。
+        if (timer.Right + message.Width <= screen.Right - 12) return new Point(timer.Right, message.Y);
+        if (timer.Left - message.Width >= screen.Left + 12) return new Point(timer.Left - message.Width, message.Y);
+        int below = timer.Bottom + 32;
+        return new Point(message.X, below + message.Height <= screen.Bottom - 8 ? below : Math.Max(screen.Top, timer.Top - message.Height));
+    }
     Font font;
     string currentMsg = "";
     string pendingStatus = "";
@@ -2369,6 +2407,11 @@ public class Toast : Form
         lastX = scr.X + (scr.Width - lastW) / 2;
         lastY = PositionIndex == 1 ? scr.Bottom - lastH - 64 : scr.Y + 56;
         if (PositionIndex == 2) lastX = scr.Right - lastW - 24;
+        if (AvoidWindow != null && !AvoidWindow.IsDisposed && AvoidWindow.Visible)
+        {
+            var location = AvoidTimer(scr, new Rectangle(lastX, lastY, lastW, lastH), AvoidWindow.Bounds);
+            lastX = location.X; lastY = location.Y;
+        }
     }
 
     void PushLayer()
@@ -2486,6 +2529,7 @@ public class Toast : Form
 
 public class CrosshairPreview : Panel
 {
+    public int Magnification = 1;
     public Overlay Source;
     int bgMode = 0;   // 0=暗夜, 1=亮底, 2=棋盘
 
@@ -2513,6 +2557,7 @@ public class CrosshairPreview : Panel
         var g = e.Graphics;
         int w = ClientSize.Width, h = ClientSize.Height;
         float cx = w / 2f, cy = h / 2f;
+        int previewY = h / 2 - (Magnification > 1 ? 12 : 0);
 
         if (bgMode == 0)
         {
@@ -2537,8 +2582,8 @@ public class CrosshairPreview : Panel
         Color gridCol = (bgMode == 0) ? Color.FromArgb(44, 52, 66) : Color.FromArgb(120, 130, 145);
         using (var gridPen = new Pen(gridCol, 1f))
         {
-            g.DrawLine(gridPen, 0, cy, w, cy);
-            g.DrawLine(gridPen, cx, 0, cx, h);
+            g.DrawLine(gridPen, 0, previewY, w, previewY);
+            g.DrawLine(gridPen, w / 2, 0, w / 2, h);
             g.DrawRectangle(gridPen, 16, 16, Math.Max(10, w - 32), Math.Max(10, h - 32));
         }
 
@@ -2546,16 +2591,23 @@ public class CrosshairPreview : Panel
         {
             int ox = Overlay.ClampOffset(Source.OffsetX);
             int oy = Overlay.ClampOffset(Source.OffsetY);
-            if (Source.OpacityPct == 100) Source.DrawCrosshair(g, cx + ox, cy + oy);
+            if (Source.OpacityPct == 100 && Magnification == 1) Source.DrawCrosshair(g, cx + ox, cy + oy);
             else
             {
-                using (var layer = new Bitmap(240, 240))
+                int side = Source.CanvasSide;
+                using (var layer = new Bitmap(side, side))
                 using (var attr = new System.Drawing.Imaging.ImageAttributes())
                 {
-                    using (var paint = Graphics.FromImage(layer)) Source.DrawCrosshair(paint, 120, 120);
+                    using (var paint = Graphics.FromImage(layer)) Source.DrawCrosshair(paint, side / 2, side / 2);
                     var alpha = new System.Drawing.Imaging.ColorMatrix { Matrix33 = Source.OpacityPct / 100f };
                     attr.SetColorMatrix(alpha);
-                    g.DrawImage(layer, new Rectangle(w / 2 + ox - 120, h / 2 + oy - 120, 240, 240), 0, 0, 240, 240, GraphicsUnit.Pixel, attr);
+                    int span = side * Magnification;
+                    var state = g.Save();
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                    int shift = Magnification > 1 && (Source.ScaledStrokeWidth & 1) != 0 ? Magnification / 2 : 0;
+                    g.DrawImage(layer, new Rectangle(w / 2 + ox - span / 2 - shift, previewY + oy - span / 2 - shift, span, span), 0, 0, side, side, GraphicsUnit.Pixel, attr);
+                    g.Restore(state);
                 }
             }
 
@@ -2577,7 +2629,7 @@ public class CrosshairPreview : Panel
 
         using (var pillBg = new SolidBrush(Color.FromArgb(165, 15, 20, 28)))
             Native.FillRoundedRect(g, pillBg, new Rectangle(6, h - 25, w - 12, 19), 4);
-        TextRenderer.DrawText(g, Source != null && Source.CustomImage != null ? "右键切换预览背景" : "左键换色 · 右键切换背景", Font,
+        TextRenderer.DrawText(g, Magnification > 1 ? "局部放大 ×" + Magnification : Cursor != Cursors.Hand ? "实际大小 · 右键换底" : Source != null && Source.CustomImage != null ? "右键切换预览背景" : "左键换色 · 右键切换背景", Font,
             new Rectangle(6, h - 25, w - 12, 19), Color.FromArgb(225, 232, 242),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }

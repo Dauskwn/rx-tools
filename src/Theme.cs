@@ -1,6 +1,78 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+internal sealed class ToolboxMenuRenderer : ToolStripProfessionalRenderer
+{
+    sealed class Colors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return ThemePalette.SurfaceAlt; } }
+        public override Color ImageMarginGradientBegin { get { return ThemePalette.Surface; } }
+        public override Color ImageMarginGradientMiddle { get { return ThemePalette.Surface; } }
+        public override Color ImageMarginGradientEnd { get { return ThemePalette.Surface; } }
+        public override Color MenuItemBorder { get { return ThemePalette.Border; } }
+        public override Color MenuBorder { get { return ThemePalette.Border; } }
+        public override Color MenuItemSelected { get { return ThemePalette.Selected; } }
+        public override Color SeparatorDark { get { return ThemePalette.Border; } }
+        public override Color SeparatorLight { get { return ThemePalette.SurfaceAlt; } }
+        public override Color CheckBackground { get { return ThemePalette.AccentSoft; } }
+        public override Color CheckSelectedBackground { get { return ThemePalette.Selected; } }
+        public override Color CheckPressedBackground { get { return ThemePalette.Selected; } }
+    }
+
+    internal ToolboxMenuRenderer() : base(new Colors()) { RoundedEdges = false; }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+    {
+        if (ThemePalette.Dark) e.TextColor = e.Item.Enabled ? ThemePalette.TextPrimary : ThemePalette.TextMuted;
+        base.OnRenderItemText(e);
+    }
+
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+    {
+        if (ThemePalette.Dark) e.ArrowColor = ThemePalette.TextSecondary;
+        base.OnRenderArrow(e);
+    }
+
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    {
+        if (!ThemePalette.Dark || !(e.Item is ToolStripMenuItem)) { base.OnRenderItemCheck(e); return; }
+        var r = e.ImageRectangle;
+        int x = r.Left + r.Width / 2, y = r.Top + r.Height / 2;
+        using (var p = new Pen(ThemePalette.Accent, 2))
+            e.Graphics.DrawLines(p, new[] { new Point(x-5,y), new Point(x-1,y+4), new Point(x+5,y-4) });
+    }
+
+    // Keep the native hit targets, repeat and accessibility behavior of UpDownButtons.
+    internal static void StyleSpinner(NumericUpDown number)
+    {
+        foreach (Control child in number.Controls)
+        {
+            if (child is TextBoxBase) continue;
+            child.Paint -= PaintArrows;
+            if (ThemePalette.Dark) child.Paint += PaintArrows;
+            child.Invalidate();
+        }
+    }
+
+    static void PaintArrows(object sender, PaintEventArgs e)
+    {
+        var control = (Control)sender;
+        int w = control.Width, h = control.Height, x = w / 2;
+        var mouse = control.PointToClient(Control.MousePosition);
+        for (int i = 0; i < 2; i++)
+        {
+            var r = Rectangle.FromLTRB(0, i*h/2, w, (i+1)*h/2);
+            bool hover = control.Enabled && r.Contains(mouse);
+            using (var brush = new SolidBrush(hover ? ThemePalette.Selected : ThemePalette.Elevated))
+                e.Graphics.FillRectangle(brush, r);
+            int y = r.Top + r.Height / 2, d = i == 0 ? 1 : -1;
+            using (var pen = new Pen(!control.Enabled ? ThemePalette.TextMuted : hover ? ThemePalette.Accent : ThemePalette.TextPrimary, 1.5f))
+                e.Graphics.DrawLines(pen, new[] { new Point(x-3,y+d), new Point(x,y-2*d), new Point(x+3,y+d) });
+        }
+    }
+}
 
 /// <summary>
 /// 统一语义设计令牌（Design Tokens）：护眼浅色 / 夜间深色单一真相源。

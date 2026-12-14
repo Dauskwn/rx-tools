@@ -690,6 +690,11 @@ public partial class MainForm
             if (suppressMacroCheckEvent || e.Item == null) return;
             int idx = e.Item.Index;
             if (idx < 0 || idx >= keyMacros.Count) return;
+            if (e.Item.Checked && CardConflict(keyMacros[idx].TriggerVk, keyMacros[idx].TriggerMod, null).Length > 0)
+            {
+                toast.ShowText("触发键已用于复制卡片，请修改后再启用");
+                SafeBeginInvoke(RefreshMacroListUi); return;
+            }
             keyMacros[idx].Enabled = e.Item.Checked;
             if (!e.Item.Checked && macroActive.Length > idx && macroActive[idx])
             {
@@ -1321,6 +1326,7 @@ public partial class MainForm
             Action showConflict = delegate
             {
                 string other = curTrigVk > 0 ? TriggerConflict(curTrigVk, curTrigMod, keyMacros, editing, hkVk, hkMod) : "";
+                if (other.Length == 0 && curTrigVk > 0) other = CardConflict(curTrigVk, curTrigMod, null);
                 conflict.Text = other.Length == 0 ? "" : "触发键已被" + other + "占用，请更换触发键。";
                 conflict.ForeColor = ThemePalette.Danger;
             };

@@ -22,6 +22,7 @@ public static class Native
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] static extern void keybd_event(byte b, byte s, uint f, UIntPtr e);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 
     [DllImport("advapi32.dll", SetLastError = true)]
@@ -716,16 +717,36 @@ public static class Native
         }
     }
 
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT_API point);
+
     public static Bitmap CaptureWindowBitmap(IntPtr hwnd, out string method)
+    {
+        // PrintWindow 输出物理像素。仅在 OCR 采集期间以相同单位读取窗口矩形。
+        IntPtr previous = IntPtr.Zero;
+        try
+        {
+            try { previous = SetThreadDpiAwarenessContext(new IntPtr(-3)); }
+            catch (EntryPointNotFoundException) { }
+            return CaptureWindowPixels(hwnd, out method);
+        }
+        finally { if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous); }
+    }
+
+    static Bitmap CaptureWindowPixels(IntPtr hwnd, out string method)
     {
         method = "none";
         if (hwnd == IntPtr.Zero) return null;
         if (IsIconic(hwnd)) { method = "minimized"; return null; }
 
+        // 排除标题栏和边框，避免小窗口或跨屏后中心点偏移。
         RECT r;
-        if (!GetWindowRect(hwnd, out r)) { method = "rect_fail"; return null; }
+        var origin = new POINT_API();
+        if (!GetClientRect(hwnd, out r) || !ClientToScreen(hwnd, ref origin)) { method = "rect_fail"; return null; }
         int w = r.R - r.L, h = r.B - r.T;
         if (w < 400 || h < 300) { method = "too_small"; return null; }
+        if ((long)w * h > 34000000) { method = "too_large"; return null; }
 
         bool isFg = (GetForegroundWindow() == hwnd);
         Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -738,7 +759,7 @@ public static class Native
                 IntPtr hdc = g.GetHdc();
                 try
                 {
-                    pwOk = PrintWindow(hwnd, hdc, 2 /* PW_RENDERFULLCONTENT */);
+                    pwOk = PrintWindow(hwnd, hdc, 3 /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */);
                 }
                 finally
                 {
@@ -750,10 +771,10 @@ public static class Native
                 method = isFg ? "printwindow_fg" : "printwindow_bg";
                 return bmp;
             }
-            if (isFg)
+            if (isFg && GetForegroundWindow() == hwnd)
             {
                 using (var g = Graphics.FromImage(bmp))
-                    g.CopyFromScreen(r.L, r.T, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                    g.CopyFromScreen(origin.x, origin.y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
                 method = "screen_fallback";
                 return bmp;
             }

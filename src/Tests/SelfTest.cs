@@ -88,6 +88,7 @@ public partial class MainForm
             TestControlsAndMacros(chk);
             TestCustomImages(chk, tmpDir);
             TestJoinAndStatus(chk, tmpDir);
+            TestFullDialog(chk);
             ServiceTests.Run(chk, tmpDir);
         }
         catch (Exception ex)

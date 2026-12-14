@@ -15,7 +15,75 @@ public partial class MainForm
     ComboBox serverFilter;
     Button btnJoinOptions, btnServerAdd;
     Label joinSummary;
-    bool joinOptionsOpen, serverAddOpen;
+    bool joinOptionsOpen, serverAddOpen = true;
+
+    sealed class ServerView : BufferedListView
+    {
+        internal Action<string> StarClick;
+        internal Func<string, bool> IsPinned;
+
+        Rectangle StarBounds(Rectangle cell)
+        {
+            int offset = CheckBoxes ? 24 : 5;
+            return new Rectangle(cell.Left + offset, cell.Top, Math.Max(0, Math.Min(24, Columns[0].Width - offset)), cell.Height);
+        }
+
+        protected override int DrawRowPrefix(Graphics g, ListViewItem item, Rectangle cell, int textLeft)
+        {
+            var hit = StarBounds(cell);
+            if (hit.Width >= 16)
+            {
+                bool pinned = IsPinned((string)item.Tag);
+                var icon = new Rectangle(hit.Left + (hit.Width - 16) / 2, hit.Top + (hit.Height - 16) / 2, 16, 16);
+                Color outline = ThemePalette.Dark ? Color.FromArgb(135, 154, 179) : Color.FromArgb(151, 167, 187);
+                UiIcons.Draw(g, NavIconKind.Star, icon, pinned ? ThemePalette.StarActive : outline, pinned);
+            }
+            return hit.Right + 3;
+        }
+
+        protected override string CellText(ListViewItem.ListViewSubItem item, int column, int width)
+        {
+            string name = item.Text ?? "";
+            const string prefix = "[CN]Neo RXBreach ";
+            if (column != 1 || !name.StartsWith(prefix + "mio", StringComparison.OrdinalIgnoreCase)) return name;
+            // 不让重复前缀和群号挤掉服号、测试服名称或附属标记。底层仍保留全名。
+            // 同宽列表采用一致的前缀，方便逐行比较服号。
+            if (width < 200) name = name.Substring(prefix.Length);
+            int group = name.IndexOf("Q群", StringComparison.OrdinalIgnoreCase);
+            if (group > 0 && (width < 200 || TextRenderer.MeasureText(name, item.Font).Width > width))
+                name = name.Substring(0, group).TrimEnd();
+            return name;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x201 || m.Msg == 0x203)
+            {
+                int xy = (int)m.LParam;
+                var pt = new Point((short)xy, (short)(xy >> 16));
+                var hit = HitTest(pt);
+                if (hit.Item != null && StarBounds(hit.Item.Bounds).Contains(pt))
+                {
+                    if (m.Msg == 0x201) StarClick((string)hit.Item.Tag);
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+        }
+    }
+
+    void ToggleServerStar(string addr)
+    {
+        if (string.IsNullOrEmpty(addr)) return;
+        bool pinned = serverStars.Add(addr);
+        if (!pinned) serverStars.Remove(addr);
+        FilterServers();
+        if (pinned)
+            foreach (ListViewItem row in lvSrv.Items)
+                if (string.Equals((string)row.Tag, addr, StringComparison.OrdinalIgnoreCase)) { row.EnsureVisible(); break; }
+        lvSrv.Invalidate();
+        SaveSettings();
+    }
     string lastServerRefresh = "";
 
     void FilterServers()
@@ -27,6 +95,8 @@ public partial class MainForm
         foreach (int i in ServerOrder())
         {
             var row = serverRows[i];
+            if (filter == 5 && !IsLastRound((string)row.Tag)) continue;
+            if (filter == 4 && HoldLastRound((string)row.Tag)) continue;
             if (filter == 1 && !row.Checked || filter == 2 && !serverStars.Contains((string)row.Tag)) continue;
             if (filter == 3 || filter == 4)
                 if (!JoinSession.IsSlotAvailable(favCount[i], favMax[i], filter == 3 ? 1 : JoinSession.SlotMinFreeForVip(slotHasVip == 1))) continue;
@@ -40,6 +110,7 @@ public partial class MainForm
             var selected = new HashSet<ListViewItem>();
             foreach (ListViewItem it in lvSrv.SelectedItems) selected.Add(it);
             var top = lvSrv.IsHandleCreated ? lvSrv.TopItem : null;
+            if (top != null && top.Index == 0) top = null;
             var focus = lvSrv.FocusedItem;
             suppressListCheck = true;
             lvSrv.BeginUpdate();
@@ -63,17 +134,19 @@ public partial class MainForm
         btnJoinOptions = new Button();
         btnJoinOptions.Click += delegate { joinOptionsOpen = !joinOptionsOpen; LayoutJoin(); };
         joinSummary = new Label { AutoEllipsis = true, ForeColor = ThemePalette.TextSecondary };
-        btnServerAdd = new Button();
+        btnServerAdd = new ToolActionButton();
         btnServerAdd.Click += delegate
         {
             serverAddOpen = !serverAddOpen;
+            SaveSettings();
             LayoutJoin();
+            UpdateJoinHint();
             if (txtNewIp.Visible) txtNewIp.Focus();
         };
         serverSearch = new TextBox();
         serverSearch.HandleCreated += delegate { Native.SetCueBanner(serverSearch.Handle, "搜索名称、地图或地址"); };
         serverFilter = new ThemedComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-        serverFilter.Items.AddRange(new object[] { "全部服务器", "已勾选", "星标置顶", "有空位", "符合进服条件" });
+        serverFilter.Items.AddRange(new object[] { "全部服务器", "已勾选", "星标置顶", "有空位", "符合进服条件", "最后一局" });
         serverFilter.SelectedIndex = 0;
         serverFilter.SelectedIndexChanged += delegate { FilterServers(); };
         serverSearch.TextChanged += delegate { FilterServers(); };
@@ -81,7 +154,9 @@ public partial class MainForm
         {
             if (e.KeyCode == Keys.Escape) { serverSearch.Clear(); serverFilter.SelectedIndex = 0; e.SuppressKeyPress = true; }
         };
-        page.Controls.AddRange(new Control[] { btnJoinOptions, joinSummary, btnServerAdd, serverSearch, serverFilter });
+        btnJoinAlerts = new Button { Text = "提醒与等待…" };
+        btnJoinAlerts.Click += delegate { ShowJoinAlerts(); };
+        page.Controls.AddRange(new Control[] { btnJoinAlerts, btnJoinOptions, joinSummary, btnServerAdd, serverSearch, serverFilter });
     }
 
     Panel CreateJoinPanel(Control page, int topY)
@@ -173,7 +248,11 @@ public partial class MainForm
         chkOcr.CheckedChanged += delegate
         {
             SaveSettings();
-            if (!chkOcr.Checked) joinSession.TapOcrFail = 0;
+            if (!chkOcr.Checked && !joinSession.Watching)
+            {
+                joinSession.TapOcrFail = joinSession.OcrLoadingHits = 0;
+                joinSession.OcrHoldSend = false;
+            }
             RefreshUi(true);
         };
         pJoin.Controls.Add(chkOcr);
@@ -383,7 +462,9 @@ public partial class MainForm
         tipSyncSrv.SetToolTip(btnSyncSrv, "同步新服务器、保留原备注，也可恢复先前删除的地址");
         pJoin.Controls.Add(btnSyncSrv);
 
-        lvSrv = new BufferedListView();
+        lvSrv = new ServerView { StarClick = ToggleServerStar, IsPinned = serverStars.Contains, ShowItemToolTips = true };
+        // 仅用于设定原生列表行高。星标与侧栏使用同一套矢量图标，随主题绘制。
+        lvSrv.SmallImageList = new ImageList(uiComponents) { ImageSize = new Size(24, 32) };
         lvSrv.View = View.Details;
         lvSrv.CheckBoxes = true;
         lvSrv.FullRowSelect = true;
@@ -471,7 +552,7 @@ public partial class MainForm
         pJoin.Controls.Add(txtNewAlias);
 
         btnAddFav = new Button();
-        btnAddFav.Text = "★ 加入收藏";
+        btnAddFav.Text = "添加服务器";
         btnAddFav.BackColor = Color.FromArgb(236, 244, 255);
         btnAddFav.ForeColor = Color.FromArgb(24, 64, 128);
         btnAddFav.FlatStyle = FlatStyle.Flat;
@@ -501,12 +582,7 @@ public partial class MainForm
         cmsSrv = new ContextMenuStrip(uiComponents);
         var pin = cmsSrv.Items.Add("星标置顶", null, delegate
         {
-            string addr = SelectedAddr();
-            if (addr.Length == 0) return;
-            if (!serverStars.Add(addr)) serverStars.Remove(addr);
-            RefreshActiveTargetRowHighlight();
-            FilterServers();
-            SaveSettings();
+            ToggleServerStar(SelectedAddr());
         });
         cmsSrv.Opening += delegate { pin.Text = serverStars.Contains(SelectedAddr()) ? "取消置顶" : "星标置顶"; };
         cmsSrv.Items.Add("复制选中服务器 IP:端口", null, delegate
@@ -668,10 +744,7 @@ public partial class MainForm
         if (btnAuto == null) return;
         bool on = (joinSession.Active || joinSession.Typing);
         bool slot = (JoinModeIdx == 3) || joinSession.Watching;
-        if (slot)
-            btnAuto.Text = on ? ("■ 停止自动进服 (" + KeyName(2) + ")") : ("▶ 开始自动进服 (" + KeyName(2) + ")");
-        else
-            btnAuto.Text = on ? ("■ 停止古法挤服 (" + KeyName(2) + ")") : ("▶ 开始古法挤服 (" + KeyName(2) + ")");
+        btnAuto.Text = (on ? "■ 停止" : "▶ 开始") + (slot ? "自动进服" : "古法挤服") + ActionKey(2);
         StyleMainAction(btnAuto, on);
     }
 }

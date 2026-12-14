@@ -14,6 +14,15 @@ internal sealed class ImageDialog
     readonly Func<string, float, FontStyle, Font> font;
     readonly Action<Form> applyTheme;
 
+    internal string SaveFailureMessage(string body)
+    {
+        int kind; string url;
+        string token = CustomBody.ExtractCustomDeleteToken(body);
+        if (token.Length > 0 && CustomBody.ParseCustomBody(body, out kind, out url) && imageStore.RecoverUpload(url) == token)
+            return "卡片未保存，删除凭证已暂存。检查目录权限后可重新上传同一张图片。";
+        return "保存失败，请检查目录权限和磁盘空间。";
+    }
+
     internal ImageDialog(IWin32Window parent, AppPaths paths, ImageStore imageStore,
         Func<string, float, FontStyle, Font> font, Action<Form> applyTheme)
     {
@@ -134,6 +143,7 @@ internal sealed class ImageDialog
         bool currentIsGif = false;
         string uploadedUrlForCurrent = "";
         string uploadedDelToken = "";
+        int previewGeneration = 0;
         MemoryStream dlgPreviewMs = null;
 
         using (var f = new Form())
@@ -428,7 +438,7 @@ internal sealed class ImageDialog
                 if (!isUrlTab)
                 {
                     if (hasLocalSource)
-                        lbSaveHint.Text = effectiveGif ? "仅保存静态首帧" : "存入本地目录";
+                        lbSaveHint.Text = effectiveGif ? "保存完整 GIF，复制首帧" : "存入本地目录";
                     else if (hasValidUrl)
                         lbSaveHint.Text = "下载并存入本地目录";
                     else
@@ -455,12 +465,43 @@ internal sealed class ImageDialog
             };
 
             segMode.SelectedIndexChanged += delegate { refreshSmartUi(); };
-            txtUrl.TextChanged += delegate { refreshSmartUi(); };
+            txtUrl.TextChanged += delegate {
+                previewGeneration++;
+                btnTestUrl.Text = "预览";
+                btnTestUrl.Enabled = !isBusyUploading;
+                // 手动填入另一条直链后，不再把之前选中的本地文件当作待上传图片。
+                string editedUrl = txtUrl.Text.Trim();
+                if (editedUrl.Length > 0 && editedUrl != uploadedUrlForCurrent)
+                {
+                    hasFreshImport = false;
+                    stagedLocalRel = "";
+                    txtPath.Text = "尚未选择图片";
+                }
+                if (!hasFreshImport && uploadedUrlForCurrent != txtUrl.Text.Trim())
+                {
+                    importedBytes = null;
+                    uploadedUrlForCurrent = uploadedDelToken = "";
+                    if (string.IsNullOrEmpty(stagedLocalRel)) clearDlgPrev();
+                }
+                refreshSmartUi();
+            };
+            f.FormClosing += delegate(object sender, FormClosingEventArgs e) {
+                if (isBusyUploading && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+            };
+            Action<Action> onDialog = delegate(Action action) {
+                try { f.BeginInvoke(new MethodInvoker(delegate { if (!f.IsDisposed && f.Visible) action(); })); }
+                catch (InvalidOperationException) { } // 预览返回时窗口可能已释放
+            };
 
             Action<bool> setUploadUi = delegate(bool uploading)
             {
                 isBusyUploading = uploading;
+                if (uploading) previewGeneration++;
                 bool en = !uploading;
+                txtUrl.ReadOnly = uploading;
+                txtName.ReadOnly = uploading;
+                btnCancel.Enabled = en;
+                btnTestUrl.Text = "预览";
                 btnPickAny.Enabled = en;
                 btnPasteAny.Enabled = en;
                 btnUploadNow.Enabled = en;
@@ -501,6 +542,9 @@ internal sealed class ImageDialog
                     return false;
                 }
 
+                previewGeneration++;
+                btnTestUrl.Text = "预览";
+                btnTestUrl.Enabled = true;
                 importedBytes = raw;
                 importedFileName = fileName ?? "image.png";
                 hasFreshImport = true;
@@ -530,6 +574,7 @@ internal sealed class ImageDialog
 
             Action<string> pullUrlPreviewAsync = delegate(string u)
             {
+                int generation = ++previewGeneration;
                 btnTestUrl.Enabled = false;
                 btnTestUrl.Text = "加载中…";
                 lbPrevInfo.Text = "正在加载预览…";
@@ -539,17 +584,10 @@ internal sealed class ImageDialog
                     {
                         byte[] raw = ImageService.DownloadRemoteImageBytes(u);
                         if (raw == null || raw.Length == 0) throw new Exception("未获取到有效图片数据");
-                        try
-                        {
-                            Directory.CreateDirectory(paths.ImageCache);
-                            File.WriteAllBytes(paths.GetRemoteCachePath(u), raw);
-                        }
-                        catch { }
-                        if (!f.IsDisposed && f.IsHandleCreated)
-                        {
-                            f.BeginInvoke(new MethodInvoker(delegate
+                        bool cached = imageStore.CacheImage(u, raw);
+                            onDialog(delegate
                             {
-                                if (f.IsDisposed) return;
+                                if (generation != previewGeneration || txtUrl.Text.Trim() != u) return;
                                 btnTestUrl.Enabled = true;
                                 btnTestUrl.Text = "预览";
                                 bool gif = ImageService.IsGifBytes(raw) || ImageService.IsGifSource(u);
@@ -560,23 +598,19 @@ internal sealed class ImageDialog
                                     currentIsGif = gif;
                                     uploadedUrlForCurrent = u;
                                 }
-                                loadBytesPreview(raw, gif ? "直链 GIF 动图（已缓存）" : "直链静态图（已缓存）");
+                                loadBytesPreview(raw, (gif ? "直链 GIF 动图" : "直链静态图") + (cached ? "（已缓存）" : "（仅预览，缓存失败）"));
                                 refreshSmartUi();
-                            }));
-                        }
+                            });
                     }
                     catch (Exception ex)
                     {
-                        if (!f.IsDisposed && f.IsHandleCreated)
-                        {
-                            f.BeginInvoke(new MethodInvoker(delegate
+                            onDialog(delegate
                             {
-                                if (f.IsDisposed) return;
+                                if (generation != previewGeneration) return;
                                 btnTestUrl.Enabled = true;
                                 btnTestUrl.Text = "预览";
                                 lbPrevInfo.Text = "预览失败：" + ex.Message;
-                            }));
-                        }
+                            });
                     }
                 });
             };
@@ -593,29 +627,34 @@ internal sealed class ImageDialog
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     string hostLabel, quotaNote, newDelToken, err;
-                    string uploadedUrl = ImageHostingService.UploadImageBytesAuto(raw, fn, out hostLabel, out quotaNote, out newDelToken, out err);
+                    string uploadedUrl;
+                    try { uploadedUrl = ImageHostingService.UploadImageBytesAuto(raw, fn, out hostLabel, out quotaNote, out newDelToken, out err); }
+                    catch (Exception ex) { uploadedUrl = hostLabel = quotaNote = newDelToken = ""; err = ex.GetType().Name; }
+                    bool protectedToken = true;
                     if (!string.IsNullOrEmpty(uploadedUrl))
                     {
-                        try
+                        if (useCf && !string.IsNullOrEmpty(newDelToken))
                         {
-                            Directory.CreateDirectory(paths.ImageCache);
-                            File.WriteAllBytes(paths.GetRemoteCachePath(uploadedUrl), raw);
+                            try { protectedToken = imageStore.RememberUpload(uploadedUrl, newDelToken); }
+                            catch (Exception) { protectedToken = false; }
                         }
-                        catch { }
+                        else if (useCf) newDelToken = imageStore.RecoverUpload(uploadedUrl);
+                        imageStore.CacheImage(uploadedUrl, raw);
                     }
-                    if (!f.IsDisposed && f.IsHandleCreated)
-                    {
-                        f.BeginInvoke(new MethodInvoker(delegate
+                        onDialog(delegate
                         {
-                            if (f.IsDisposed) return;
+                            setUploadUi(false);
                             if (!string.IsNullOrEmpty(uploadedUrl))
                             {
                                 uploadedUrlForCurrent = uploadedUrl;
                                 uploadedDelToken = newDelToken ?? "";
                                 segMode.SetSelectedSilent(1);
                                 txtUrl.Text = uploadedUrl;
-                                setUploadUi(false);
                                 loadBytesPreview(raw, "已上传至 " + hostLabel + quotaNote);
+                                if (!protectedToken)
+                                    MessageBox.Show(f, "图片已上传，但未能暂存删除凭证。请立即保存直链卡片，取消或换图将失去删除权限。", "请保存卡片", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                else if (!autoCloseOnSuccess && uploadedDelToken.Length > 0)
+                                    banner.SetState(2, "直链已生成。取消后可重新上传同一张图片找回删除凭证。");
                                 if (autoCloseOnSuccess)
                                 {
                                     string nm = (txtName.Text ?? "").Trim();
@@ -629,12 +668,10 @@ internal sealed class ImageDialog
                             }
                             else
                             {
-                                setUploadUi(false);
                                 lbPrevInfo.Text = "上传失败：" + err;
                                 MessageBox.Show(f, "上传图床失败：" + err, "上传失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                             }
-                        }));
-                    }
+                        });
                 });
             };
 
@@ -665,9 +702,35 @@ internal sealed class ImageDialog
                             string u = (txtUrl.Text ?? "").Trim();
                             if (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
                             {
-                                byte[] dl = ImageService.DownloadRemoteImageBytes(u);
-                                if (dl != null && dl.Length > 0)
-                                    rel = imageStore.SaveImageBytesToStore(dl, ImageService.IsGifBytes(dl) || ImageService.IsGifSource(u) ? "remote.gif" : "remote.png");
+                                setUploadUi(true);
+                                btnSave.Text = "下载中…";
+                                btnUploadNow.Text = "下载中…";
+                                lbPrevInfo.Text = "正在下载并保存到本地…";
+                                ThreadPool.QueueUserWorkItem(delegate {
+                                    try
+                                    {
+                                        byte[] dl = ImageService.DownloadRemoteImageBytes(u);
+                                        string saved = imageStore.SaveImageBytesToStore(dl, ImageService.IsGifBytes(dl) ? "remote.gif" : "remote.png");
+                                        onDialog(delegate {
+                                            setUploadUi(false);
+                                            resTitle = nm;
+                                            resBody = CustomBody.BuildLocalImageBody(saved);
+                                            ok = true;
+                                            f.DialogResult = DialogResult.OK;
+                                            f.Close();
+                                        });
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        string message = ex.Message;
+                                        onDialog(delegate {
+                                            setUploadUi(false);
+                                            lbPrevInfo.Text = "下载失败，可检查直链后重试";
+                                            MessageBox.Show(f, message, "保存图片失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                        });
+                                    }
+                                });
+                                return false;
                             }
                         }
                     }
@@ -759,6 +822,8 @@ internal sealed class ImageDialog
                         {
                             hasFreshImport = false;
                             stagedLocalRel = "";
+                            importedBytes = null;
+                            uploadedDelToken = "";
                             uploadedUrlForCurrent = ct;
                             segMode.SetSelectedSilent(1);
                             txtUrl.Text = ct;
@@ -933,18 +998,13 @@ internal sealed class ImageDialog
             {
                 uploadedUrlForCurrent = initSrc;
                 currentIsGif = ImageService.IsGifSource(initSrc);
-                string cp = paths.GetRemoteCachePath(initSrc);
-                if (File.Exists(cp))
+                byte[] cachedImage = imageStore.ReadCached(initSrc);
+                if (cachedImage != null)
                 {
-                    try
-                    {
-                        byte[] raw = ImageService.ReadLocalImage(cp);
-                        importedBytes = raw;
-                        importedFileName = (ImageService.IsGifBytes(raw) || currentIsGif) ? "cached.gif" : "cached.png";
-                        currentIsGif = ImageService.IsGifBytes(raw) || currentIsGif;
-                        loadBytesPreview(raw, currentIsGif ? "直链 GIF 动图（已缓存）" : "直链静态图（已缓存）");
-                    }
-                    catch { }
+                    importedBytes = cachedImage;
+                    currentIsGif = ImageService.IsGifBytes(cachedImage) || currentIsGif;
+                    importedFileName = currentIsGif ? "cached.gif" : "cached.png";
+                    loadBytesPreview(cachedImage, currentIsGif ? "直链 GIF 动图（已缓存）" : "直链静态图（已缓存）");
                 }
                 else
                 {
@@ -963,18 +1023,22 @@ internal sealed class ImageDialog
                     return;
                 }
 
+                if (initDelToken.Length > 0 && (segMode.SelectedIndex == 0 || txtUrl.Text.Trim() != initSrc)
+                    && MessageBox.Show(f, "替换后原图仍在云端，原直链将从卡片移除。\r\n如需保留直链卡片，请取消并右键选择“另存为离线卡片”。\r\n\r\n继续替换？",
+                        "替换图片", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+
                 if (segMode.SelectedIndex == 0)
                 {
                     // 本地模式：如果导入的是 GIF 动图，确认是否转为图床直链保留动画
                     bool isGif = (importedBytes != null && importedBytes.Length > 0)
                         ? currentIsGif
                         : (!string.IsNullOrEmpty(stagedLocalRel) && ImageService.IsGifSource(stagedLocalRel));
-                    if (isGif && importedBytes != null && importedBytes.Length > 0)
+                    if (isGif && hasFreshImport && importedBytes != null && importedBytes.Length > 0 && uploadedUrlForCurrent.Length == 0)
                     {
                         DialogResult dr = MessageBox.Show(
                             f,
                             "这是 GIF 动图，存本地在游戏里只会发出静态第一帧。\r\n\r\n"
-                            + "自动传图床保留动画吗？（“是”传图床，“否”仅存本地首帧）",
+                            + "是否上传图床？“是”生成直链，“否”保存完整 GIF，复制时只取首帧。",
                             "保留动图建议",
                             MessageBoxButtons.YesNoCancel,
                             MessageBoxIcon.Question,
@@ -1034,6 +1098,8 @@ internal sealed class ImageDialog
                         tokToSave = uploadedDelToken;
                     else if (initKind == 2 && string.Equals(u, initSrc, StringComparison.Ordinal) && !string.IsNullOrEmpty(initDelToken))
                         tokToSave = initDelToken;
+                    string pendingToken = imageStore.RecoverUpload(u);
+                    if (pendingToken.Length > 0) tokToSave = pendingToken;
                     resTitle = nm;
                     resBody = CustomBody.BuildUrlImageBody(u, tokToSave);
                     ok = true;

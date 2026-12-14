@@ -20,6 +20,7 @@ public partial class MainForm
     CheckBox chkSettingsNavCollapsed;
     TextBox txtSettingsMySteam;
     CheckBox chkSettingsHotkeysOff;
+    CheckBox chkGameHotkeys;
     Button btnSettingsHotkeys;
     Label lblSettingsHotkeySummary;
     Label lblSettingsThemeHint;
@@ -318,7 +319,7 @@ public partial class MainForm
         cardPlayerId.Controls.Add(txtSettingsMySteam);
 
         // 3. 全局热键
-        Panel cardHotkeys = makeCard("热键与自定义按键", "暂停后，游戏可接收原来的快捷键", 112);
+        Panel cardHotkeys = makeCard("热键与自定义按键", "暂停后，游戏可接收原来的快捷键", 140);
 
         chkSettingsHotkeysOff = new CheckBox();
         chkSettingsHotkeysOff.Text = "暂停工具箱热键和自定义按键（按 " + ToggleKeyName() + " 恢复）";
@@ -333,6 +334,19 @@ public partial class MainForm
             if (chkSettingsHotkeysOff.Checked != hotkeysOff) ToggleHotkeys();
         };
         cardHotkeys.Controls.Add(chkSettingsHotkeysOff);
+        chkGameHotkeys = new CheckBox { Text = "普通热键仅在 GMod 前台生效（总开关仍为全局）", Font = fBody,
+            ForeColor = cBody, BackColor = Color.Transparent, Left = 16, Top = 74, Width = 510, Height = 24 };
+        chkGameHotkeys.CheckedChanged += delegate {
+            if (suppressSettingsUi || suppressSettingsSave || hotkeysGameOnly == chkGameHotkeys.Checked) return;
+            hotkeysGameOnly = chkGameHotkeys.Checked;
+            if (!TrySaveSettings())
+            {
+                hotkeysGameOnly = !hotkeysGameOnly;
+                SyncSettingsPageUi(); toast.ShowText("未能保存热键范围，已恢复原设置"); return;
+            }
+            SyncHotkeysAfterEdit(); UpdateHotkeyToggleButton(); RefreshUi(true);
+        };
+        cardHotkeys.Controls.Add(chkGameHotkeys);
 
         btnSettingsHotkeys = new Button();
         btnSettingsHotkeys.Text = "设置热键…";
@@ -346,7 +360,7 @@ public partial class MainForm
         lblSettingsHotkeySummary.Font = fSmall;
         lblSettingsHotkeySummary.ForeColor = cMuted;
         lblSettingsHotkeySummary.BackColor = Color.Transparent;
-        lblSettingsHotkeySummary.SetBounds(16, 78, 624, 22);
+        lblSettingsHotkeySummary.SetBounds(16, 106, 624, 22);
         lblSettingsHotkeySummary.UseMnemonic = false;
         lblSettingsHotkeySummary.AutoEllipsis = true;
         cardHotkeys.Controls.Add(lblSettingsHotkeySummary);
@@ -453,12 +467,16 @@ public partial class MainForm
         btnSettingsOpenDir.Click += delegate { OpenDataFolder(); };
         tip.SetToolTip(btnSettingsOpenDir, openDirTip);
         cardLogHost.Controls.Add(btnSettingsOpenDir);
+        var diagnostics = new Button { Text = "运行诊断…", Left = 338, Top = logBtnY, Width = 106, Height = 30 };
+        diagnostics.Click += delegate { ShowDiagnostics(); };
+        tip.SetToolTip(diagnostics, "查看并复制脱敏的运行状态摘要");
+        cardLogHost.Controls.Add(diagnostics);
 
         lblSettingsLogInfo = new Label();
         lblSettingsLogInfo.Font = fSmall;
         lblSettingsLogInfo.ForeColor = cMuted;
         lblSettingsLogInfo.BackColor = Color.Transparent;
-        lblSettingsLogInfo.SetBounds(342, logBtnY + 5, 300, 22);
+        lblSettingsLogInfo.SetBounds(454, logBtnY + 5, 190, 22);
         lblSettingsLogInfo.UseMnemonic = false;
         lblSettingsLogInfo.AutoEllipsis = true;
         cardLogHost.Controls.Add(lblSettingsLogInfo);
@@ -520,7 +538,7 @@ public partial class MainForm
         if (lblSettingsAutoUpdHint != null)
             lblSettingsAutoUpdHint.Width = Math.Max(160, cardW - 234);
         if (lblSettingsLogInfo != null)
-            lblSettingsLogInfo.Width = Math.Max(140, cardW - 358);
+            lblSettingsLogInfo.Width = Math.Max(90, cardW - 470);
 
         // 底部留白控件跟随最后一个卡片之后，避免滚动条贴底
         Control last = settingsHost.Controls[settingsHost.Controls.Count - 1];
@@ -550,17 +568,21 @@ public partial class MainForm
                 txtSettingsMySteam.Text = mySteamName ?? "";
 
             if (chkSettingsHotkeysOff != null)
+            {
+                chkSettingsHotkeysOff.Text = "暂停工具箱热键和自定义按键" + (hkRegistered[HK_TOGGLE_ID] ? "（按 " + ToggleKeyName() + " 恢复）" : "");
                 chkSettingsHotkeysOff.Checked = hotkeysOff;
+            }
+            if (chkGameHotkeys != null) chkGameHotkeys.Checked = hotkeysGameOnly;
             if (lblSettingsHotkeySummary != null)
             {
                 string statePrefix = hotkeysOff ? "【已暂停】" : "当前热键：";
                 lblSettingsHotkeySummary.Text = statePrefix
-                    + "样式 " + KeyName(1)
+                    + "方案 " + KeyName(1)
                     + " · 颜色 " + KeyName(3)
                     + " · 准星 " + KeyName(4)
                     + " · 挤服 " + KeyName(2)
                     + " · 倒计时 " + KeyName(6)
-                    + " · 开关 " + ToggleKeyName();
+                    + " · 开关 " + (hkRegistered[HK_TOGGLE_ID] ? ToggleKeyName() : "手动");
             }
 
             if (chkAutoUpdate != null)
