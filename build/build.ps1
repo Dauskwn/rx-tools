@@ -46,6 +46,7 @@ $args0 = @(
     "/r:System.dll", "/r:System.Core.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll"
 )
 $args0 += "/r:System.Security.dll"
+$args0 += "/r:System.IO.Compression.dll"
 if (Test-Path $icon) { $args0 += "/win32icon:$icon" }
 
 # 使用指南里的两张示意图（仅管理版嵌进 exe；公开玩家版不含服务器列表与 IP 截图）
@@ -58,6 +59,10 @@ if ($isAdmin) {
 
 # 自定义页内置静态图样例（管理版与玩家版共用，约 23 KB）
 $imgSampleStatic = Join-Path $root "img\sample_qucusi.jpg"
+$args0 += "/resource:$(Join-Path $root 'img\rxsend-logo.png'),rxsend-logo.png"
+foreach ($sound in 'gura-a','mc-levelup','steel-pipe') {
+    $args0 += "/resource:$(Join-Path $root "sfx\$sound.wav"),$sound.wav"
+}
 if (Test-Path $imgSampleStatic) { $args0 += "/resource:$imgSampleStatic,sample_qucusi.jpg" }
 
 # Windows OCR（0 体积，已移除废弃的 UIAutomation WPF 依赖）
@@ -69,6 +74,8 @@ if (Test-Path $winmd) {
         if (Test-Path $f) { $args0 += "/r:" + $f }
     }
     $coreRt = Join-Path (Split-Path $csc -Parent) "System.Runtime.dll"
+    $interopRt = Join-Path (Split-Path $csc -Parent) "System.Runtime.InteropServices.WindowsRuntime.dll"
+    $args0 += "/r:$interopRt"
     if (Test-Path $coreRt) { $args0 += "/r:" + $coreRt }
     if (Test-Path $wrGac) { $args0 += "/r:" + $wrGac }
 }

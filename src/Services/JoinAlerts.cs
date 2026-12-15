@@ -4,6 +4,9 @@ using System.IO;
 using System.Media;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Windows.Media.MediaProperties;
+using Windows.Media.Transcoding;
+using Windows.Storage.Streams;
 
 internal sealed class JoinAlerts
 {
@@ -45,9 +48,11 @@ internal sealed class JoinAlerts
         return true;
     }
 
+    internal static readonly string[] Presets = { "gura-a", "mc-levelup", "steel-pipe" };
+
     internal static string SoundKey(string key)
     {
-        return key == "off" || Regex.IsMatch(key, @"\A[0-9a-f]{64}\z") ? key : "system";
+        return key == "off" || Array.IndexOf(Presets,key)>=0 || Regex.IsMatch(key, @"\A[0-9a-f]{64}\z") ? key : "system";
     }
 
     internal static byte[] ReadWave(string path)
@@ -105,6 +110,52 @@ internal sealed class JoinAlerts
         return StoreWave(root, wave);
     }
 
+    static void WaitForAudio(Windows.Foundation.IAsyncInfo operation)
+    {
+        var clock=Stopwatch.StartNew();
+        while (operation.Status==Windows.Foundation.AsyncStatus.Started)
+        {
+            if (clock.ElapsedMilliseconds>15000) { operation.Cancel(); throw new OperationCanceledException(); }
+            Thread.Sleep(10);
+        }
+    }
+
+    internal static string ImportAudio(string root,string path)
+    {
+        string ext=Path.GetExtension(path).ToLowerInvariant();
+        if (ext==".wav") return ImportWave(root,path);
+        if (ext!=".mp3" && ext!=".m4a" && ext!=".flac") throw new InvalidDataException("请选择 PCM WAV、MP3、M4A 或 FLAC 文件。");
+        if (new FileInfo(path).Length>4*1024*1024) throw new InvalidDataException("提示音超过 4 MB。");
+        byte[] wave;
+        try
+        {
+            var source=Windows.Storage.StorageFile.GetFileFromPathAsync(Path.GetFullPath(path)); WaitForAudio(source);
+            var open=source.GetResults().OpenReadAsync(); WaitForAudio(open);
+            using (var input=open.GetResults())
+            using (var output=new InMemoryRandomAccessStream())
+            {
+                var profile=MediaEncodingProfile.CreateWav(AudioEncodingQuality.Medium);
+                profile.Audio=AudioEncodingProperties.CreatePcm(44100,1,16);
+                // Decode one second beyond the limit so ValidateWave rejects long clips instead of silently trimming them.
+                var converter=new MediaTranscoder { TrimStopTime=TimeSpan.FromSeconds(16) };
+                var prepare=converter.PrepareStreamTranscodeAsync(input,output,profile); WaitForAudio(prepare);
+                var job=prepare.GetResults();
+                if (!job.CanTranscode) throw new NotSupportedException();
+                var convert=job.TranscodeAsync(); WaitForAudio(convert); convert.GetResults();
+                if (output.Size>4*1024*1024) throw new InvalidDataException("转换后的音效过大。");
+                output.Seek(0);
+                using (var reader=new DataReader(output))
+                {
+                    var read=reader.LoadAsync((uint)output.Size); WaitForAudio(read);
+                    wave=new byte[read.GetResults()]; reader.ReadBytes(wave); reader.DetachStream();
+                }
+            }
+        }
+        catch (OperationCanceledException) { throw new IOException("音频转换超时，请换用较短的音频。"); }
+        catch (Exception ex) { throw new IOException("Windows 无法转换此音频，请检查文件和系统解码支持，或改用 PCM WAV。",ex); }
+        return StoreWave(root,wave);
+    }
+
     static string WavePath(string root, string id, bool create)
     {
         if (!Regex.IsMatch(id, @"\A[0-9a-f]{64}\z")) throw new InvalidDataException("提示音编号无效。");
@@ -139,6 +190,14 @@ internal sealed class JoinAlerts
         return id;
     }
 
+    internal static Stream OpenSound(string root,string key)
+    {
+        if (Array.IndexOf(Presets,key)<0) return new MemoryStream(StoredWave(root,key),false);
+        var stream=typeof(JoinAlerts).Assembly.GetManifestResourceStream(key+".wav");
+        if (stream==null) throw new InvalidDataException("未找到内置提示音。");
+        return stream;
+    }
+
     internal static void Play(string root, string key, bool round)
     {
         if (key == "off") return;
@@ -148,7 +207,7 @@ internal sealed class JoinAlerts
             {
                 if (SoundKey(key) != "system")
                 {
-                    using (var stream = new MemoryStream(StoredWave(root, key)))
+                    using (var stream = OpenSound(root,key))
                     using (var player = new SoundPlayer(stream)) player.PlaySync();
                     return;
                 }

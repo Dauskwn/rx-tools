@@ -51,6 +51,10 @@ public class NavRail : Control
     const int ToggleBtnH = 34;
     int curGroupH = GroupH;
     int curCollapsedGroupGap = 8;
+    int scrollY, scrollMax, wheelRest, grabOffset;
+    Rectangle viewport, thumb, track;
+    bool dragging, reveal = true;
+    string lastLayout;
 
     int hoverIdx = -1;
     bool hoverToggle = false;
@@ -60,9 +64,13 @@ public class NavRail : Control
     string lastTipText = "";
 
     Font fItem, fItemBold, fGroup, fBadge, fBrand;
+    readonly Bitmap brandLogo;
 
     public NavRail()
     {
+        // RXSEND Breach Wiki, File:Site-logo.png (MrNeon), resized to 32px. See About for attribution.
+        using (var stream=typeof(NavRail).Assembly.GetManifestResourceStream("rxsend-logo.png"))
+        using (var image=Image.FromStream(stream)) brandLogo=new Bitmap(image);
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Width = ExpandedW;
@@ -123,7 +131,8 @@ public class NavRail : Control
     public void SelectKey(string key, bool raiseEvent)
     {
         if (string.IsNullOrEmpty(key)) return;
-        if (SelectedKey == key) return;
+        reveal=true;
+        if (SelectedKey == key) { Invalidate(); return; }
         SelectedKey = key;
         Invalidate();
         if (raiseEvent && SelectionChanged != null) SelectionChanged(key);
@@ -150,7 +159,43 @@ public class NavRail : Control
 
     void ComputeRects()
     {
-        if (!slide.Enabled) { LayoutItems(Collapsed); return; }
+        if (!slide.Enabled) LayoutItems(Collapsed);
+        else SlideItems();
+        int bottom=toggleRect.Top-6, end=48, selected=-1;
+        for (int i=0;i<Items.Count;i++)
+        {
+            if (!Items[i].Visible) continue;
+            if (Items[i].Group=="BOTTOM") bottom=Math.Min(bottom,itemRects[i].Top-4);
+            else
+            {
+                end=Math.Max(end,itemRects[i].Bottom+2);
+                if (Items[i].Key==SelectedKey) selected=i;
+            }
+        }
+        viewport=new Rectangle(0,48,Width,Math.Max(1,bottom-48));
+        scrollMax=Math.Max(0,end-viewport.Bottom);
+        string layout=Height+":"+bottom+":"+end;
+        if ((reveal || lastLayout!=layout) && selected>=0 && !dragging)
+        {
+            Rectangle rc=itemRects[selected];
+            if (rc.Y-scrollY<48) scrollY=rc.Y-48-curGroupH;
+            else if (rc.Bottom-scrollY>viewport.Bottom) scrollY=rc.Bottom-viewport.Bottom+2;
+        }
+        lastLayout=layout; reveal=false;
+        scrollY=Math.Max(0,Math.Min(scrollY,scrollMax));
+        for (int i=0;i<Items.Count;i++)
+            if (Items[i].Visible && Items[i].Group!="BOTTOM") itemRects[i].Offset(0,-scrollY);
+        thumb=track=Rectangle.Empty;
+        if (scrollMax>0)
+        {
+            track=new Rectangle(Width-8,48,8,viewport.Height);
+            int len=Math.Min(track.Height,Math.Max(22,track.Height*track.Height/(track.Height+scrollMax)));
+            thumb=new Rectangle(track.X+1,48+scrollY*(track.Height-len)/scrollMax,5,len);
+        }
+    }
+
+    void SlideItems()
+    {
         // 绘制和命中测试共享当前位置，组标题收起时图标也随之平移。
         LayoutItems(false);
         if (expandedRects.Length != Items.Count) expandedRects = new Rectangle[Items.Count];
@@ -209,11 +254,11 @@ public class NavRail : Control
             effGroupGap = 2;
             effColGap = 4;
             while (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap, collapsed) > avail
-                   && (effItemH > 20 || effGroupH > 15 || effToggleH > 26))
+                   && (effItemH > 30 || effGroupH > 20 || effToggleH > 30))
             {
-                if (effItemH > 20) effItemH--;
-                if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap, collapsed) > avail && effGroupH > 15) effGroupH--;
-                if (CalcNeededHeight(topCount, topGroups, botCount, effItemH, effGroupH, effToggleH, effRowGap, effGroupGap, effColGap, collapsed) > avail && effToggleH > 26) effToggleH--;
+                if (effItemH > 30) effItemH--;
+                if (effGroupH > 20) effGroupH--;
+                if (effToggleH > 30) effToggleH--;
             }
         }
         curGroupH = effGroupH;
@@ -266,16 +311,11 @@ public class NavRail : Control
 
         // 顶部品牌标记
         bool iconsOnly = w <= CollapsedW;
-        int bx = iconsOnly ? 13 : 12;
-        Rectangle logoRc = new Rectangle(bx, 11, 26, 26);
-        using (var lb = new SolidBrush(ThemePalette.Accent))
-            Native.FillRoundedRect(g, lb, logoRc, 7);
-        TextRenderer.DrawText(g, "RX", fBrand, logoRc, Color.White,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        g.DrawImageUnscaled(brandLogo,iconsOnly ? (w-brandLogo.Width)/2 : 9,8);
 
         if (w > 60)
         {
-            string navBrandTitle = "RX 工具箱";
+            string navBrandTitle = "RX工具箱";
             string navBrandSub = AppInfo.APP_VERSION + " 玩家版";
             TextRenderer.DrawText(g, navBrandTitle, fBrand, new Rectangle(44, 9, w - 52, 18), ThemePalette.TextPrimary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
@@ -284,6 +324,8 @@ public class NavRail : Control
         }
 
         // 绘制顶部各分组及项
+        GraphicsState clip=g.Save();
+        g.SetClip(viewport,CombineMode.Intersect);
         string lastGroup = null;
         for (int i = 0; i < Items.Count; i++)
         {
@@ -291,6 +333,7 @@ public class NavRail : Control
             if (!it.Visible) continue;
             Rectangle rc = itemRects[i];
             if (rc.IsEmpty) continue;
+            if (it.Group=="BOTTOM") { g.Restore(clip); clip=g.Save(); }
 
             if (it.Group != "BOTTOM" && !string.IsNullOrEmpty(it.Group) && it.Group != lastGroup)
             {
@@ -298,7 +341,7 @@ public class NavRail : Control
                 {
                     Rectangle gr = new Rectangle(14, rc.Y - curGroupH + 3, w - 24, curGroupH - 3);
                     TextRenderer.DrawText(g, it.Group, fGroup, gr, ThemePalette.TextMuted,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping);
                 }
                 else if (lastGroup != null)
                 {
@@ -310,6 +353,7 @@ public class NavRail : Control
             }
 
             bool sel = (it.Key == SelectedKey);
+            if (it.Group!="BOTTOM" && !rc.IntersectsWith(viewport)) continue;
             bool hov = (!sel && i == hoverIdx);
 
             if (sel)
@@ -346,7 +390,7 @@ public class NavRail : Control
                     using (var bb = new SolidBrush(sel ? ThemePalette.Accent : ThemePalette.SurfaceAlt))
                         Native.FillRoundedRect(g, bb, brc, 9);
                     TextRenderer.DrawText(g, cnt, fBadge, brc, sel ? Color.White : ThemePalette.TextMuted,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping);
                     rightKeep = bw + 12;
                 }
                 else if (it.HasDot)
@@ -359,7 +403,7 @@ public class NavRail : Control
                 Color fg = sel ? ThemePalette.AccentSoftFg : (hov ? ThemePalette.TextPrimary : ThemePalette.TextSecondary);
                 Rectangle tr = new Rectangle(rc.X + 34, rc.Y, Math.Max(20, (slide.Enabled ? ExpandedW - 16 : rc.Width) - 34 - rightKeep), rc.Height);
                 TextRenderer.DrawText(g, it.Text ?? "", sel ? fItemBold : fItem, tr, fg,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping);
             }
             else if (it.HasDot)
             {
@@ -368,6 +412,10 @@ public class NavRail : Control
             }
         }
 
+        g.Restore(clip);
+        if (!thumb.IsEmpty)
+            using (var brush=new SolidBrush(dragging ? ThemePalette.Accent : ThemePalette.TextMuted))
+                Native.FillRoundedRect(g,brush,thumb,2);
         // 底部分割线 + 折叠切换按钮
         if (!toggleRect.IsEmpty)
         {
@@ -391,13 +439,48 @@ public class NavRail : Control
         }
     }
 
+    void ScrollTo(int y)
+    {
+        scrollY=Math.Max(0,Math.Min(scrollMax,y));
+        hoverIdx=-1; hoverToggle=false; lastTipText=""; tip.SetToolTip(this,"");
+        Invalidate();
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        ComputeRects();
+        if (scrollMax==0) { base.OnMouseWheel(e); return; }
+        wheelRest+=e.Delta;
+        ScrollTo(scrollY-wheelRest/120*64); wheelRest%=120;
+        var handled=e as HandledMouseEventArgs;
+        if (handled!=null) handled.Handled=true;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture) { dragging=false; Invalidate(); }
+        base.OnMouseCaptureChanged(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (dragging) { dragging=false; Capture=false; Invalidate(); }
+        base.OnMouseUp(e);
+    }
+
+    bool Hit(int i,Point point)
+    {
+        return Items[i].Visible && (Items[i].Group=="BOTTOM" || viewport.Contains(point)) && itemRects[i].Contains(point);
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         ComputeRects();
+        if (dragging) { ScrollTo((e.Y-track.Y-grabOffset)*scrollMax/Math.Max(1,track.Height-thumb.Height)); return; }
         int next = -1;
         for (int i = 0; i < Items.Count; i++)
         {
-            if (Items[i].Visible && itemRects[i].Contains(e.Location)) { next = i; break; }
+            if (Hit(i,e.Location)) { next = i; break; }
         }
         bool nextTog = toggleRect.Contains(e.Location);
         if (next != hoverIdx || nextTog != hoverToggle)
@@ -441,6 +524,12 @@ public class NavRail : Control
     {
         if (e.Button != MouseButtons.Left) return;
         ComputeRects();
+        if (track.Contains(e.Location))
+        {
+            if (e.Y>=thumb.Top && e.Y<thumb.Bottom) { dragging=true; grabOffset=e.Y-thumb.Y; Capture=true; Invalidate(); }
+            else ScrollTo(scrollY+(e.Y<thumb.Top?-1:1)*Math.Max(32,viewport.Height-32));
+            return;
+        }
         if (toggleRect.Contains(e.Location))
         {
             if (compact)
@@ -461,7 +550,7 @@ public class NavRail : Control
         }
         for (int i = 0; i < Items.Count; i++)
         {
-            if (Items[i].Visible && itemRects[i].Contains(e.Location))
+            if (Hit(i,e.Location))
             {
                 SelectKey(Items[i].Key, true);
                 return;
@@ -479,6 +568,7 @@ public class NavRail : Control
             if (fGroup != null) { fGroup.Dispose(); fGroup = null; }
             if (fBadge != null) { fBadge.Dispose(); fBadge = null; }
             if (fBrand != null) { fBrand.Dispose(); fBrand = null; }
+            if (brandLogo != null) brandLogo.Dispose();
             if (tip != null) { tip.Dispose(); tip = null; }
         }
         base.Dispose(disposing);

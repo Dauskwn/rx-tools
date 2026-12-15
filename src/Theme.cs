@@ -184,7 +184,8 @@ public enum NavIconKind
     SidebarToggle,
     Theme,
     Settings,
-    Keyboard
+    Keyboard,
+    Layers
 }
 
 /// <summary>
@@ -210,6 +211,14 @@ public static class UiIcons
 
             switch (kind)
             {
+                case NavIconKind.Layers:
+                    g.DrawPolygon(pen,new[] { new PointF(cx,cy-r), new PointF(cx+r,cy-r*.49f), new PointF(cx,cy), new PointF(cx-r,cy-r*.49f) });
+                    for (int layer=0;layer<2;layer++)
+                    {
+                        float y=cy+layer*r*.5f;
+                        g.DrawLines(pen,new[] { new PointF(cx-r,y),new PointF(cx,y+r*.5f),new PointF(cx+r,y) });
+                    }
+                    break;
                 case NavIconKind.Star:
                 {
                     var pts = new PointF[10];

@@ -86,28 +86,44 @@ public partial class MainForm
     {
         var label = new Label { Text = caption, Left = 20, Top = top + 6, Width = 120 };
         var box = new ThemedComboBox { Left = 145, Top = top + 2, Width = 168, DropDownStyle = ComboBoxStyle.DropDownList };
-        var browse = new Button { Left = 321, Top = top, Width = 92, Height = 30, Text = "选 WAV…" };
+        var browse = new Button { Left = 321, Top = top, Width = 92, Height = 30, Text = "选音频…" };
         var preview = new Button { Left = 419, Top = top, Width = 62, Height = 30, Text = "试听" };
         form.Controls.AddRange(new Control[] { label, box, browse, preview });
-        string custom = initial == "off" || initial == "system" ? "" : initial;
+        string custom = initial.Length==64 ? initial : "";
         box.Items.AddRange(new object[] { round ? "仅屏幕提示" : "关闭", "系统提示音" });
-        if (custom.Length > 0) box.Items.Add(File.Exists(Path.Combine(paths.Root, "sounds", custom + ".wav")) ? "自定义音效" : "文件缺失 · 使用系统音");
+        box.Items.AddRange(new object[] { "Gura_A", "MC升级", "钢管落地" });
+        if (custom.Length > 0) box.Items.Insert(2,File.Exists(Path.Combine(paths.Root, "sounds", custom + ".wav")) ? "自定义音效" : "文件缺失 · 使用系统音");
         box.SelectedIndexChanged += delegate { preview.Enabled = box.SelectedIndex != 0; };
-        box.SelectedIndex = initial == "off" ? 0 : initial == "system" ? 1 : 2;
-        Func<string> get = delegate { return box.SelectedIndex == 0 ? "off" : box.SelectedIndex == 1 ? "system" : custom; };
+        int preset=Array.IndexOf(JoinAlerts.Presets,initial);
+        box.SelectedIndex = initial=="off" ? 0 : custom.Length>0 ? 2 : preset>=0 ? preset+2 : 1;
+        Func<string> get = delegate {
+            int i=box.SelectedIndex;
+            if (i<2) return i==0?"off":"system";
+            if (custom.Length>0 && i==2) return custom;
+            return JoinAlerts.Presets[i-(custom.Length>0?3:2)];
+        };
         preview.Click += delegate { JoinAlerts.Play(paths.Root, get(), round); };
         browse.Click += delegate {
-            using (var picker = new OpenFileDialog { Title = "选择提示音（15 秒以内的 PCM WAV）", Filter = "WAV 音效|*.wav" })
+            using (var picker = new OpenFileDialog { Title = "选择提示音（15 秒以内，最大 4 MB）", Filter = "短音效（PCM WAV、MP3、M4A、FLAC）|*.wav;*.mp3;*.m4a;*.flac" })
             {
                 if (picker.ShowDialog(form) != DialogResult.OK) return;
-                try
-                {
-                    custom = JoinAlerts.ImportWave(paths.Root, picker.FileName);
-                    if (box.Items.Count > 2) box.Items.RemoveAt(2);
-                    box.Items.Add(Path.GetFileName(picker.FileName));
-                    box.SelectedIndex = 2;
-                }
-                catch (Exception ex) { MessageBox.Show(form, ex.Message, "无法导入提示音"); }
+                string path=picker.FileName;
+                browse.Text="导入中…";
+                form.Enabled=false;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                    string imported=null, error=null;
+                    try { imported=JoinAlerts.ImportAudio(paths.Root,path); }
+                    catch (Exception ex) { error=ex.Message; }
+                    SafeBeginInvoke(delegate {
+                        if (form.IsDisposed) return;
+                        form.Enabled=true; browse.Text="选音频…";
+                        if (error!=null) { MessageBox.Show(form,error,"无法导入提示音"); return; }
+                        if (custom.Length>0) box.Items.RemoveAt(2);
+                        custom=imported;
+                        box.Items.Insert(2,Path.GetFileName(path));
+                        box.SelectedIndex=2;
+                    });
+                });
             }
         };
         return get;

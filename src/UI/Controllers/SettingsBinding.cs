@@ -54,6 +54,7 @@ public partial class MainForm
                 if (k == "CrossDetails") { overlay.Details = CrossDetails.Decode(v); continue; }
                 if ((k.StartsWith("LastRound") || k.StartsWith("Join")) && joinAlerts.Read(k, v)) continue;
                 if (k == "StartupPage" && startupKeys.Contains(v)) { startupKey = v; continue; }
+                if (k == "AddonDualView") { addonDualView = v == "1"; continue; }
 
                 if (k.Length > 6 && k.StartsWith("Hotkey", StringComparison.Ordinal))
                 {
@@ -443,6 +444,7 @@ public partial class MainForm
             ini.Set("CrossPresets", CrosshairPreset.SerializePresets(crossPresets));
             ini.Set("CloseToTray", closeToTrayOn ? 1 : 0);
             ini.Set("StartupPage", startupKey);
+            ini.Set("AddonDualView", addonDualView ? 1 : 0);
             ini.Set("CardListMode", CardListMode ? 1 : 0);
             ini.Set("ToastPosition", toast.PositionIndex);
             ini.Set("ToastSize", toast.SizeIndex);

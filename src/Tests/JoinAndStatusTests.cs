@@ -152,6 +152,13 @@ public partial class MainForm
         watch.ObserveQuery(st,t+31*f,false); watch.ObserveQuery(st,t+34*f,false); watch.ObserveQuery(st,t+39*f,true);
         chk("5K 明确结束即使没有过渡秒数也能恢复", !st.WaitingForOutcome(t+39*f) && !watch.Hold(st,t+39*f,opt), "");
         string path = Path.Combine(tmpDir,"alert-test.wav");
+        foreach (string preset in JoinAlerts.Presets)
+        {
+            using (var audio=JoinAlerts.OpenSound(tmpDir,preset))
+            using (var reader=new BinaryReader(audio)) JoinAlerts.ValidateWave(reader.ReadBytes((int)audio.Length));
+            chk("内置提示音可读取并恢复设置："+preset,opt.Read("JoinConnectSound",preset) && opt.ConnectSound==preset &&
+                opt.Read("JoinRoundSound",preset) && opt.RoundSound==preset,"");
+        }
         File.WriteAllBytes(path, Convert.FromBase64String("UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAACAgICAgICAgA=="));
         string waveId = JoinAlerts.ImportWave(tmpDir,path);
         File.Delete(path);

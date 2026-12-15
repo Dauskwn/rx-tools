@@ -19,6 +19,16 @@ using Windows.Storage.Streams;
 public partial class MainForm
 {
     // ---------------- 更新日志 ----------------
+    const string AddonReleaseChanges =
+        "新增美化管理，拖入 ZIP、RAR、7Z、GMA 或文件夹，也能从本地创意工坊导入~" +
+        "可托管已有美化包，将常用搭配保存为方案，点击「应用更改」切换~" +
+        "应用前可查看启停清单和资源冲突，支持从最近 20 次应用历史找回搭配~" +
+        "两套广播可按场景挑选、对比试听，生成独立组合包，原包保留~" +
+        "支持预览模型和贴图，试听音乐可暂停、拖动进度和调整音量~" +
+        "支持批量卸载、从回收区恢复或彻底删除，方案中的缺失项可单独清理~" +
+        "挤服助手新增 Gura_A、MC升级和钢管落地，支持导入 MP3、M4A 和 FLAC 短音效~" +
+        "可在工具箱内提交问题和建议，无需登录，联系方式选填";
+
     const string December15Changes =
         "挤服可设置最后一局还剩几分钟时等下一轮，重启提醒可单独开启~" +
         "开启失败重试后，确认满员或连接重试耗尽时可提前恢复空位监测~" +
@@ -44,6 +54,7 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.2|2026-12-15|" + AddonReleaseChanges,
         "1.9.1|2026-12-15|" + December15Changes,
         "1.9.0|2026-12-13|" + December13Changes,
         "1.8.4|2026-12-11|" +
@@ -412,6 +423,11 @@ public partial class MainForm
 
         // ---------- 反馈 ----------
         y = AddAboutSection(host, "反馈", x, y, w);
+        var feedback = new Button { Text="提交意见反馈", FlatStyle=FlatStyle.Flat };
+        feedback.SetBounds(x+2,y,132,34);
+        feedback.Click+=delegate { ShowFeedback(); };
+        host.Controls.Add(feedback);
+        y+=42;
         AddAboutText(host, "遇到问题或想提新功能建议，欢迎前往 GitHub 提交 Issue：", x + 2, y, w - 4, fBody, cBody, 24);
         y += 24;
 
@@ -432,6 +448,18 @@ public partial class MainForm
         };
         host.Controls.Add(lnkIssue);
         y += 40;
+
+        var logoCredit = new LinkLabel { Text="侧栏图标：RXSEND Breach Wiki · MrNeon 上传（缩放） · CC BY-SA 4.0",
+            Font=fBody, AutoSize=true, Left=x+2, Top=y, LinkColor=lnkIssue.LinkColor };
+        logoCredit.Links.Clear();
+        logoCredit.Links.Add(5,19,"https://rxsendbreach.wiki.gg/wiki/File:Site-logo.png");
+        logoCredit.Links.Add(logoCredit.Text.IndexOf("CC BY-SA",StringComparison.Ordinal),-1,"https://creativecommons.org/licenses/by-sa/4.0/");
+        logoCredit.LinkClicked+=delegate(object sender,LinkLabelLinkClickedEventArgs e) {
+            try { using (var p=System.Diagnostics.Process.Start((string)e.Link.LinkData)) { } }
+            catch (Exception ex) { Native.LogWarn("OpenLogoCredit",ex); }
+        };
+        host.Controls.Add(logoCredit);
+        y+=28;
 
         host.AutoScrollMinSize = new Size(w + 40, y + 20);
         return page;

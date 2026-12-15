@@ -20,6 +20,9 @@ public partial class MainForm
 {
     void CreateToolUtilityButtons()
     {
+        btnFeedback = new Button { Text="意见反馈", FlatStyle=FlatStyle.Flat };
+        btnFeedback.Click += delegate { ShowFeedback(); };
+        headerBar.Controls.Add(btnFeedback);
         btnHotkeyOff = new Button { FlatStyle = FlatStyle.Flat };
         btnHotkeyOff.Click += delegate { ToggleHotkeys(); };
         btnToolMenu = new Button { Text = "更多 ▾", FlatStyle = FlatStyle.Flat };
@@ -28,6 +31,7 @@ public partial class MainForm
         var menu = new ContextMenuStrip(uiComponents);
         menu.Items.Add("热键设置…", null, delegate { ShowHotkeyDialog(); });
         menu.Items.Add("运行诊断…", null, delegate { ShowDiagnostics(); });
+        menu.Items.Add("意见反馈…", null, delegate { ShowFeedback(); });
         menu.Items.Add("查看运行日志", null, delegate { OpenLocalLog(); });
         menu.Items.Add("打开数据目录", null, delegate { OpenDataFolder(); });
         btnToolMenu.Click += delegate { menu.Show(btnToolMenu, new Point(btnToolMenu.Width, btnToolMenu.Height), ToolStripDropDownDirection.BelowLeft); };
@@ -40,6 +44,9 @@ public partial class MainForm
         if (btnToolMenu == null) return right;
         bool show = activeNavKey == "join" || activeNavKey == "timer" || activeNavKey == "cross" || activeNavKey == "macros";
         btnHotkeyOff.Visible = btnToolMenu.Visible = show;
+        btnFeedback.Visible = !show && right>=295 && activeNavKey!="fav" && activeNavKey!="custom" &&
+            !(activeNavKey??"").StartsWith("data:",StringComparison.Ordinal);
+        if (btnFeedback.Visible) { btnFeedback.SetBounds(right-92,9,92,32); return right-100; }
         if (!show) return right;
         btnToolMenu.SetBounds(right - 72, 9, 72, 32);
         btnHotkeyOff.SetBounds(right - 246, 9, 166, 32);

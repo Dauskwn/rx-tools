@@ -208,29 +208,7 @@ public class BufferedListView : ListView
         if (e.ColumnIndex == 0 && CheckBoxes && e.Item != null)
         {
             int cy = cell.Y + (cell.Height - 14) / 2;
-            Rectangle boxRect = new Rectangle(cell.X + 6, cy, 14, 14);
-            if (e.Item.Checked)
-            {
-                using (var cb = new SolidBrush(dark ? Color.FromArgb(56, 139, 253) : Color.FromArgb(37, 99, 235)))
-                    Native.FillRoundedRect(e.Graphics, cb, boxRect, 3);
-                SmoothingMode oldSm = e.Graphics.SmoothingMode;
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var ck = new Pen(Color.White, 1.8f))
-                {
-                    e.Graphics.DrawLine(ck, boxRect.X + 3, boxRect.Y + 7, boxRect.X + 6, boxRect.Y + 10);
-                    e.Graphics.DrawLine(ck, boxRect.X + 6, boxRect.Y + 10, boxRect.X + 11, boxRect.Y + 4);
-                }
-                e.Graphics.SmoothingMode = oldSm;
-            }
-            else
-            {
-                Color boxFill = dark ? Color.FromArgb(22, 27, 34) : Color.White;
-                Color boxEdge = dark ? Color.FromArgb(72, 82, 98) : Color.FromArgb(180, 192, 208);
-                using (var cb = new SolidBrush(boxFill))
-                    Native.FillRoundedRect(e.Graphics, cb, boxRect, 3);
-                using (var cp = new Pen(boxEdge, 1f))
-                    Native.DrawRoundedRect(e.Graphics, cp, boxRect, 3);
-            }
+            ThemedCheckBox.DrawGlyph(e.Graphics, cell.X + 6, cy, e.Item.Checked);
             textLeft = cell.X + 25;
         }
         if (e.ColumnIndex == 0) textLeft = DrawRowPrefix(e.Graphics, e.Item, cell, textLeft);
@@ -286,6 +264,51 @@ public class BufferedListView : ListView
         int padRight = 8;
         Rectangle tr = new Rectangle(textLeft, cell.Y, Math.Max(4, cell.Right - padRight - textLeft), cell.Height);
         TextRenderer.DrawText(e.Graphics, CellText(e.SubItem, e.ColumnIndex, tr.Width), f, tr, fg, flags);
+    }
+}
+
+internal sealed class ThemedCheckBox : CheckBox
+{
+    bool hovered;
+
+    internal static void DrawGlyph(Graphics g, int x, int y, bool check, bool active = false, bool enabled = true)
+    {
+        var box = new Rectangle(x, y, 14, 14);
+        Color fill = ThemePalette.Dark ? Color.FromArgb(56, 139, 253) : ThemePalette.Accent;
+        if (!enabled) fill = ThemePalette.TextMuted;
+        else if (active) fill = ThemePalette.AccentHover;
+        using (var brush = new SolidBrush(check ? fill : ThemePalette.Surface))
+            Native.FillRoundedRect(g, brush, box, 3);
+        if (!check)
+        {
+            Color edge = ThemePalette.Dark ? Color.FromArgb(72, 82, 98) : Color.FromArgb(180, 192, 208);
+            using (var pen = new Pen(active ? ThemePalette.BorderFocus : edge))
+                Native.DrawRoundedRect(g, pen, box, 3);
+            return;
+        }
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var pen = new Pen(Color.White, 1.8f))
+        {
+            g.DrawLine(pen, x + 3, y + 7, x + 6, y + 10);
+            g.DrawLine(pen, x + 6, y + 10, x + 11, y + 4);
+        }
+        g.SmoothingMode = old;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (SystemInformation.HighContrast) { base.OnPaint(e); return; }
+        Color background = Parent == null ? ThemePalette.Surface : Parent.BackColor;
+        e.Graphics.Clear(background);
+        DrawGlyph(e.Graphics, 1, (Height - 14) / 2, Checked, Enabled && (hovered || Focused), Enabled);
+        var label = new Rectangle(20, 1, Math.Max(0, Width - 21), Height - 2);
+        TextRenderer.DrawText(e.Graphics, Text, Font, label, Enabled ? ForeColor : ThemePalette.TextMuted,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, label, ForeColor, background);
     }
 }
 
