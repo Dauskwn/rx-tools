@@ -283,11 +283,20 @@ internal static class ServiceTests
             && locked.Update(last, "新图", CustomBody.BuildUrlImageBody("https://example.invalid/new.png"))
             && uploads.RecoverUpload(url) == token, "");
 
-        string dirtyLine = @"C:\Users\Alice\Desktop\test.txt HubKey=secret123 76561198012345678 [WARN] fail";
+        string dirtyLine = @"C:\Users\Alice\Desktop\test.txt C:/Users/Bob/a.log /Users/Carol/b HubKey=secret123 76561198012345678 [WARN] fail";
         string cleanLine = MainForm.SanitizeDiagnosticLine(dirtyLine);
-        check("反馈诊断行脱敏（用户目录、密钥与 SteamID64）",
-            !cleanLine.Contains("Alice") && !cleanLine.Contains("secret123") && !cleanLine.Contains("76561198012345678")
+        check("反馈诊断行脱敏（正反斜杠用户目录、密钥与 SteamID64）",
+            !cleanLine.Contains("Alice") && !cleanLine.Contains("Bob") && !cleanLine.Contains("Carol")
+            && !cleanLine.Contains("secret123") && !cleanLine.Contains("76561198012345678")
             && cleanLine.Contains("<USER>") && cleanLine.Contains("HubKey=***") && cleanLine.Contains("<ID>"), cleanLine);
+
+        check("Windows 版本号标签识别 Win10 与 Win11 Build",
+            MainForm.FormatWindowsVersionLabel("26100", true) == "Win11 (26100) x64"
+            && MainForm.FormatWindowsVersionLabel("19045", true) == "Win10 (19045) x64"
+            && MainForm.FormatWindowsVersionLabel("bad", true) == "", "");
+
+        int realDpi = Native.GetPrimaryDisplayScalePct();
+        check("真实主屏缩放百分比位于合理区间", realDpi >= 50 && realDpi <= 500, realDpi.ToString());
 
         string diagLog = Path.Combine(tmpDir, "feedback_diag.log");
         File.WriteAllLines(diagLog, new[]
@@ -301,5 +310,18 @@ internal static class ServiceTests
             diagText.Contains("DPI=125%") && diagText.Contains("OCR hung_bg")
             && !diagText.Contains("Bob") && !diagText.Contains("abc999")
             && combined.Length <= 1000 && combined.StartsWith(new string('A', 970), StringComparison.Ordinal), "");
+
+        string bigLog = Path.Combine(tmpDir, "feedback_diag_big.log");
+        var bigSb = new StringBuilder();
+        while (Encoding.UTF8.GetByteCount(bigSb.ToString()) < 8188)
+            bigSb.Append("12:00:00 normal filler line for padding\r\n");
+        bigSb.Append("12:00:01 [WARN] 中文截断边界测试行 truncated_head_error\r\n");
+        bigSb.Append(new string('x', 8200)).Append("\r\n");
+        bigSb.Append("12:00:02 [WARN] 尾部完整错误 tail_valid_error\r\n");
+        File.WriteAllText(bigLog, bigSb.ToString(), new UTF8Encoding(false));
+        string bigDiag = MainForm.BuildFeedbackDiagnostics(bigLog, 150);
+        check("大日志尾部截断丢弃残缺首行且无乱码",
+            bigDiag.Contains("tail_valid_error") && !bigDiag.Contains("truncated_head_error")
+            && bigDiag.IndexOf('\uFFFD') < 0, bigDiag);
     }
 }

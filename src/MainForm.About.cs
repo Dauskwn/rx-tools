@@ -19,6 +19,11 @@ using Windows.Storage.Streams;
 public partial class MainForm
 {
     // ---------------- 更新日志 ----------------
+    const string FeedbackDiagFix205Changes =
+        "意见反馈新增「预览摘要」入口，提交前可直观查看并复制本次附带的脱敏环境与错误摘要~" +
+        "修复高分屏缩放下环境摘要 DPI 误报 100% 以及 Win10/Win11 系统版本误报为 6.2.9200 的问题~" +
+        "改进反馈日志尾部截取与路径脱敏，兼容正反斜杠路径并避免大日志截断产生首行残缺或乱码";
+
     const string HardeningAndFeedback204Changes =
         "意见反馈支持默认勾选附带脱敏环境与最近错误摘要，遇到挤服、美化包或更新异常时更方便快速定位问题~" +
         "自动更新新增安装包结构、版别与版本号防错包校验，避免下载异常或误替换~" +
@@ -67,6 +72,7 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.5|2026-12-16|" + FeedbackDiagFix205Changes,
         "1.9.4|2026-12-16|" + HardeningAndFeedback204Changes,
         "1.9.3|2026-12-15|" + NetworkAndStability203Changes,
         "1.9.2|2026-12-15|" + AddonReleaseChanges,

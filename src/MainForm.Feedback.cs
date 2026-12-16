@@ -16,7 +16,7 @@ public partial class MainForm
         if (string.IsNullOrEmpty(line)) return "";
         string s = line.Replace('\r', ' ').Replace('\n', ' ').Replace('\0', ' ').Trim();
         if (s.Length == 0) return "";
-        s = Regex.Replace(s, @"[A-Za-z]:\\Users\\[^\\/\s""']+", @"<USER>", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"(?:[A-Za-z]:)?[\\/]Users[\\/][^\\/\s""']+", @"<USER>", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"(?i)\b(HubKeyEnc|HubKey|token|key|password)\s*=\s*\S+", "$1=***");
         s = Regex.Replace(s, @"\b\d{17}\b", "<ID>");
         if (s.Length > 100) s = s.Substring(0, 97) + "...";
@@ -34,17 +34,44 @@ public partial class MainForm
             || low.IndexOf("ocr", StringComparison.Ordinal) >= 0;
     }
 
+    internal static string FormatWindowsVersionLabel(string buildNumberRaw, bool is64Bit)
+    {
+        string arch = is64Bit ? "x64" : "x86";
+        int build;
+        if (!string.IsNullOrEmpty(buildNumberRaw) && int.TryParse(buildNumberRaw.Trim(), out build) && build > 0)
+        {
+            if (build >= 22000) return "Win11 (" + build + ") " + arch;
+            if (build >= 10240) return "Win10 (" + build + ") " + arch;
+            return "Win (" + build + ") " + arch;
+        }
+        return "";
+    }
+
+    static string GetWindowsVersionLabel()
+    {
+        try
+        {
+            object raw = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                "CurrentBuildNumber",
+                null);
+            string labeled = FormatWindowsVersionLabel(raw == null ? null : raw.ToString(), Environment.Is64BitOperatingSystem);
+            if (!string.IsNullOrEmpty(labeled)) return labeled;
+        }
+        catch { }
+        try
+        {
+            var os = Environment.OSVersion.Version;
+            return os.Major + "." + os.Minor + "." + os.Build + (Environment.Is64BitOperatingSystem ? " x64" : " x86");
+        }
+        catch { return "unknown"; }
+    }
+
     internal static string BuildFeedbackDiagnostics(string logPath, int dpiPct)
     {
         const string edition = "Player";
         var sb = new StringBuilder();
-        try
-        {
-            var os = Environment.OSVersion.Version;
-            sb.Append("OS=").Append(os.Major).Append('.').Append(os.Minor).Append('.').Append(os.Build)
-              .Append(Environment.Is64BitOperatingSystem ? " x64" : " x86");
-        }
-        catch { sb.Append("OS=unknown"); }
+        sb.Append("OS=").Append(GetWindowsVersionLabel());
         sb.Append(" | DPI=").Append(dpiPct > 0 ? dpiPct : 100).Append("% | ")
           .Append(edition).Append(' ').Append(AppInfo.APP_VERSION_NUM);
 
@@ -53,9 +80,11 @@ public partial class MainForm
             try
             {
                 string tail = "";
+                bool truncated = false;
                 using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
                     int take = (int)Math.Min(8192L, fs.Length);
+                    truncated = fs.Length > take;
                     if (take > 0)
                     {
                         fs.Seek(-take, SeekOrigin.End);
@@ -69,6 +98,11 @@ public partial class MainForm
                         }
                         tail = Encoding.UTF8.GetString(buf, 0, read);
                     }
+                }
+                if (truncated && tail.Length > 0)
+                {
+                    int nl = tail.IndexOf('\n');
+                    tail = (nl >= 0 && nl + 1 < tail.Length) ? tail.Substring(nl + 1) : "";
                 }
                 if (tail.Length > 0)
                 {
@@ -110,12 +144,7 @@ public partial class MainForm
 
     int GetDpiScalePctSafe()
     {
-        try
-        {
-            using (var g = CreateGraphics())
-                return (int)Math.Round(g.DpiX * 100f / 96f);
-        }
-        catch { return 100; }
+        return Native.GetPrimaryDisplayScalePct();
     }
 
     static string FeedbackBody(string kind,string area,string message,string contact)
@@ -163,14 +192,29 @@ public partial class MainForm
             var area=new TextBox { Left=180,Top=44,Width=314,MaxLength=64,AccessibleName="相关功能",Text=lblHeaderTitle==null?"工具箱":lblHeaderTitle.Text };
             var message=new TextBox { Left=16,Top=108,Width=478,Height=145,MaxLength=1000,Multiline=true,ScrollBars=ScrollBars.Vertical,AccessibleName="反馈内容" };
             var contact=new TextBox { Left=16,Top=286,Width=478,MaxLength=100,AccessibleName="联系方式（可选）" };
-            var chkDiag=new CheckBox { Left=16,Top=316,Width=478,Height=24,Text="附带基础环境与最近错误摘要（已自动脱敏，便于排查问题）",Checked=true };
+            var chkDiag=new CheckBox { Left=16,Top=316,Width=386,Height=24,Text="附带脱敏环境与最近错误摘要（便于排查问题）",Checked=true };
+            var lnkPreview=new LinkLabel { Left=410,Top=319,Width=84,Height=22,Text="预览摘要",TextAlign=System.Drawing.ContentAlignment.MiddleRight };
             var status=new Label { Left=16,Top=349,Width=478,Height=26,Text="" };
             var send=new Button { Text="提交反馈",Left=260,Top=384,Width=120,Height=34,Enabled=false };
             var cancel=new Button { Text="取消",Left=390,Top=384,Width=104,Height=34,DialogResult=DialogResult.Cancel };
             dialog.Controls.AddRange(new Control[]{
                 new Label { Text="反馈类型",Left=16,Top=14,Width=150 },new Label { Text="相关功能（可修改）",Left=180,Top=14,Width=300 },kind,area,
                 new Label { Text="遇到了什么问题，或希望怎样改进？（最多 1000 字）",Left=16,Top=80,Width=478 },message,
-                new Label { Text="联系方式（可选，仅用于跟进本次反馈）",Left=16,Top=260,Width=478 },contact,chkDiag,status,send,cancel});
+                new Label { Text="联系方式（可选，仅用于跟进本次反馈）",Left=16,Top=260,Width=478 },contact,chkDiag,lnkPreview,status,send,cancel});
+            lnkPreview.LinkClicked+=delegate {
+                string diag=BuildFeedbackDiagnostics(Native.LogPath,GetDpiScalePctSafe());
+                using (var pv=AddonWindow("脱敏环境摘要预览",500,300))
+                {
+                    var box=new TextBox { Left=16,Top=16,Width=468,Height=224,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Text=diag.Replace("\n","\r\n") };
+                    var copyBtn=new Button { Text="复制摘要",Left=272,Top=252,Width=100,Height=34 };
+                    var closeBtn=new Button { Text="关闭",Left=384,Top=252,Width=100,Height=34,DialogResult=DialogResult.Cancel };
+                    copyBtn.Click+=delegate { try { Clipboard.SetText(diag); status.Text="已复制脱敏摘要。"; } catch { } };
+                    pv.CancelButton=closeBtn;
+                    pv.Controls.AddRange(new Control[]{box,copyBtn,closeBtn});
+                    ThemeDialog(pv);
+                    pv.ShowDialog(dialog);
+                }
+            };
             dialog.CancelButton=cancel; dialog.ActiveControl=message;
             EventHandler validate=delegate { send.Enabled=message.Text.Trim().Length>0 && area.Text.Trim().Length>0; };
             message.TextChanged+=validate; area.TextChanged+=validate;
@@ -185,7 +229,7 @@ public partial class MainForm
                 if (feedbackDraft!=body) { feedbackDraft=body; feedbackReceipt=Guid.NewGuid().ToString("N"); }
                 string receipt=feedbackReceipt;
                 sending=true; status.Text="正在提交…";
-                send.Enabled=cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=false;
+                send.Enabled=cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=lnkPreview.Enabled=false;
                 ThreadPool.QueueUserWorkItem(delegate {
                     string error;
                     try { error=SendFeedback(body,receipt); }
@@ -195,7 +239,7 @@ public partial class MainForm
                         sending=false;
                         if (error!=null)
                         {
-                            send.Enabled=cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=true;
+                            send.Enabled=cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=lnkPreview.Enabled=true;
                             status.Text=error; return;
                         }
                         MessageBox.Show(dialog,"已收到反馈，感谢你的帮助！","意见反馈"); dialog.Close();

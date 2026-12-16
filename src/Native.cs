@@ -64,6 +64,35 @@ public static class Native
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
     [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
     [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint mapType);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string lpszDeviceName, int iModeNum, ref DEVMODEW lpDevMode);
+
+    [StructLayout(LayoutKind.Explicit, Size = 220, CharSet = CharSet.Unicode)]
+    struct DEVMODEW
+    {
+        [FieldOffset(68)] public short dmSize;
+        [FieldOffset(172)] public int dmPelsWidth;
+        [FieldOffset(176)] public int dmPelsHeight;
+    }
+
+    public static int GetPrimaryDisplayScalePct()
+    {
+        try
+        {
+            var primary = Screen.PrimaryScreen;
+            int logicalW = (primary != null) ? primary.Bounds.Width : GetSystemMetrics(0);
+            if (logicalW <= 0) return 100;
+            string devName = (primary != null && !string.IsNullOrEmpty(primary.DeviceName)) ? primary.DeviceName : null;
+            var dm = new DEVMODEW();
+            dm.dmSize = 220;
+            if (!EnumDisplaySettingsW(devName, -1 /* ENUM_CURRENT_SETTINGS */, ref dm))
+                return 100;
+            if (dm.dmPelsWidth <= 0) return 100;
+            int pct = (int)Math.Round(dm.dmPelsWidth * 100.0 / logicalW);
+            if (pct < 50 || pct > 500) return 100;
+            return pct;
+        }
+        catch { return 100; }
+    }
 
     internal static bool IsWindowResponsive(IntPtr hwnd, int timeoutMs)
     {
