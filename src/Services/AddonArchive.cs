@@ -28,8 +28,15 @@ internal static class AddonArchive
         throw new IOException("读取 RAR、7Z 或旧版工坊文件需要安装 7-Zip。");
     }
 
+    internal static void ValidateArchivePath(string file)
+    {
+        if (string.IsNullOrEmpty(file) || file.EndsWith("\\", StringComparison.Ordinal) || !File.Exists(file))
+            throw new IOException("压缩包路径无效或文件不存在。");
+    }
+
     static void Run(string exe, string args, string file, Action<Stream> consume, bool prefixOnly=false)
     {
+        ValidateArchivePath(file);
         var info = new ProcessStartInfo(exe, args + " -p- -sccUTF-8 -bse0 -bsp0 -- \"" + file + "\"") {
             WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardInput = true };

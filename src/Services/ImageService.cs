@@ -110,7 +110,11 @@ internal static class ImageService
             if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
             if (b[0] == 169 && b[1] == 254) return true;
             if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+            if (b[0] == 192 && b[1] == 0 && (b[2] == 0 || b[2] == 2)) return true;
             if (b[0] == 192 && b[1] == 168) return true;
+            if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return true;
+            if (b[0] == 198 && b[1] == 51 && b[2] == 100) return true;
+            if (b[0] == 203 && b[1] == 0 && b[2] == 113) return true;
             if (b[0] >= 224) return true;
             return false;
         }
@@ -119,6 +123,7 @@ internal static class ImageService
             if (ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6None)
                 || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast)
                 return true;
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return true;
             if ((b[0] & 0xFE) == 0xFC) return true;
             return false;
         }

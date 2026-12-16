@@ -282,5 +282,24 @@ internal static class ServiceTests
             locked.Update(last, "改名", CustomBody.BuildUrlImageBody(url)) && locked[last].Body == body
             && locked.Update(last, "新图", CustomBody.BuildUrlImageBody("https://example.invalid/new.png"))
             && uploads.RecoverUpload(url) == token, "");
+
+        string dirtyLine = @"C:\Users\Alice\Desktop\test.txt HubKey=secret123 76561198012345678 [WARN] fail";
+        string cleanLine = MainForm.SanitizeDiagnosticLine(dirtyLine);
+        check("反馈诊断行脱敏（用户目录、密钥与 SteamID64）",
+            !cleanLine.Contains("Alice") && !cleanLine.Contains("secret123") && !cleanLine.Contains("76561198012345678")
+            && cleanLine.Contains("<USER>") && cleanLine.Contains("HubKey=***") && cleanLine.Contains("<ID>"), cleanLine);
+
+        string diagLog = Path.Combine(tmpDir, "feedback_diag.log");
+        File.WriteAllLines(diagLog, new[]
+        {
+            "12:00:00 normal startup",
+            @"12:00:01 [WARN] C:\Users\Bob\App\ocr.png OCR hung_bg token=abc999"
+        }, Encoding.UTF8);
+        string diagText = MainForm.BuildFeedbackDiagnostics(diagLog, 125);
+        string combined = MainForm.AppendDiagnosticsToFeedback(new string('A', 970), diagText, 1000);
+        check("反馈环境摘要抽取最近异常并严格限长 1000",
+            diagText.Contains("DPI=125%") && diagText.Contains("OCR hung_bg")
+            && !diagText.Contains("Bob") && !diagText.Contains("abc999")
+            && combined.Length <= 1000 && combined.StartsWith(new string('A', 970), StringComparison.Ordinal), "");
     }
 }

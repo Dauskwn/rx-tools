@@ -19,6 +19,11 @@ using Windows.Storage.Streams;
 public partial class MainForm
 {
     // ---------------- 更新日志 ----------------
+    const string HardeningAndFeedback204Changes =
+        "意见反馈支持默认勾选附带脱敏环境与最近错误摘要，遇到挤服、美化包或更新异常时更方便快速定位问题~" +
+        "自动更新新增安装包结构、版别与版本号防错包校验，避免下载异常或误替换~" +
+        "加固外部链接打开、压缩包路径与远程图片地址校验，提升日常使用安全性";
+
     const string NetworkAndStability203Changes =
         "新增国内状态中转线路，服务器回合数与自动倒计时加载更快、连接更稳~" +
         "在线更新与服务器列表接入国内加速源，与原有线路自动互备，改善晚高峰下载慢或断流的问题~" +
@@ -62,6 +67,7 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.4|2026-12-16|" + HardeningAndFeedback204Changes,
         "1.9.3|2026-12-15|" + NetworkAndStability203Changes,
         "1.9.2|2026-12-15|" + AddonReleaseChanges,
         "1.9.1|2026-12-15|" + December15Changes,
@@ -723,11 +729,17 @@ public partial class MainForm
     // ================= 自动更新（同目录下载 → 校验 → 原地改名替换 → 重启握手） =================
     // 不经过 %TEMP% 与 PowerShell 脚本，直接同目录 .upd 下载校验并原地改名替换
     // 同目录的 settings.ini / servers.txt / custom.txt / data-custom.txt 原样保留
-    static bool IsHttpUrl(string u)
+    internal static bool IsHttpUrl(string u)
     {
         if (string.IsNullOrEmpty(u)) return false;
-        return u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        for (int i = 0; i < u.Length; i++)
+            if (char.IsControl(u[i])) return false;
+        Uri uri;
+        if (!Uri.TryCreate(u.Trim(), UriKind.Absolute, out uri)) return false;
+        if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return !string.IsNullOrEmpty(uri.Host);
     }
 
     internal static bool IsHttpsUrl(string u)
@@ -1004,12 +1016,91 @@ public partial class MainForm
         return false;
     }
 
+    internal static bool ValidateUpdateExecutable(string path, string expectedVersion, out string reason)
+    {
+        reason = "";
+        try
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                reason = "更新文件不存在";
+                return false;
+            }
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (fs.Length < 64)
+                {
+                    reason = "文件长度不足";
+                    return false;
+                }
+                using (var br = new BinaryReader(fs, Encoding.ASCII, true))
+                {
+                    if (br.ReadByte() != 0x4D || br.ReadByte() != 0x5A)
+                    {
+                        reason = "非有效的 Windows 可执行文件（缺少 MZ 头）";
+                        return false;
+                    }
+                    fs.Position = 0x3C;
+                    int peOffset = br.ReadInt32();
+                    if (peOffset < 64 || (long)peOffset + 4 > fs.Length)
+                    {
+                        reason = "PE 头偏移无效";
+                        return false;
+                    }
+                    fs.Position = peOffset;
+                    if (br.ReadByte() != 0x50 || br.ReadByte() != 0x45 || br.ReadByte() != 0x00 || br.ReadByte() != 0x00)
+                    {
+                        reason = "缺少有效的 PE 签名";
+                        return false;
+                    }
+                }
+            }
+            var asm = System.Reflection.AssemblyName.GetAssemblyName(path);
+            if (asm == null || asm.Version == null)
+            {
+                reason = "缺少程序集版本信息";
+                return false;
+            }
+            var fvi = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+            if (!string.Equals((fvi.CompanyName ?? "").Trim(), "RXToolbox", StringComparison.Ordinal))
+            {
+                reason = "程序集厂商信息不匹配";
+                return false;
+            }
+            const string expectedProduct = "RX 工具箱";
+            if (!string.Equals((fvi.ProductName ?? "").Trim(), expectedProduct, StringComparison.Ordinal))
+            {
+                reason = "更新包版别与当前程序不一致";
+                return false;
+            }
+            if (!string.IsNullOrEmpty(expectedVersion))
+            {
+                string actualVer = asm.Version.Major + "." + asm.Version.Minor + "." + asm.Version.Build;
+                if (CompareVersion(actualVer, expectedVersion) != 0)
+                {
+                    reason = "更新包版本号与声明不一致（" + actualVer + " != " + expectedVersion + "）";
+                    return false;
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            reason = ex.Message;
+            return false;
+        }
+    }
+
     static bool TryOpenHttpUrl(string u)
     {
         if (!IsHttpUrl(u)) return false;
+        Uri uri;
+        if (!Uri.TryCreate(u.Trim(), UriKind.Absolute, out uri)) return false;
         try
         {
-            using (var p = System.Diagnostics.Process.Start(u)) { }
+            var psi = new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri);
+            psi.UseShellExecute = true;
+            using (var p = System.Diagnostics.Process.Start(psi)) { }
             return true;
         }
         catch (Exception ex)
@@ -1321,6 +1412,9 @@ public partial class MainForm
                     });
                 }, true))
                     throw new Exception("程序文件校验不一致（可能下载不完整）");
+                string exeReason;
+                if (!ValidateUpdateExecutable(updExe, updLatestVersion, out exeReason))
+                    throw new Exception("程序包校验未通过：" + exeReason);
             }
             catch (Exception ex) { err = ex.Message; }
 
