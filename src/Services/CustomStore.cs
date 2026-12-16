@@ -106,6 +106,7 @@ internal sealed class CustomStore
     {
         try { return File.ReadAllText(path, Encoding.UTF8); }
         catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
 
     static string MatchingMetadata(string path, string primary, string text, List<CustomEntry> items)
@@ -142,7 +143,11 @@ internal sealed class CustomStore
         {
             if (!committed)
             {
-                if (previous == null) File.Delete(path);
+                if (previous == null)
+                {
+                    try { if (File.Exists(path)) File.Delete(path); }
+                    catch (Exception ex) { Native.Log("custom metadata cleanup failed: " + ex.Message); }
+                }
                 else if (!TextFile.AtomicWriteText(path, previous)) Native.Log("custom metadata rollback failed");
             }
         }

@@ -19,16 +19,16 @@ public partial class MainForm
     static string SendFeedback(string body,string receipt)
     {
         var data=Encoding.UTF8.GetBytes("{\"receipt\":\""+receipt+"\","+body+"}");
-        var req=(HttpWebRequest)WebRequest.Create("https://rx-tools.pages.dev/api/feedback");
+        var req=CreateHttpRequest("https://rx-tools.pages.dev/api/feedback",12000,"RXToolbox/"+AppInfo.APP_VERSION_NUM,true);
         req.Method="POST"; req.ContentType="application/json; charset=utf-8"; req.ContentLength=data.Length;
-        req.AllowAutoRedirect=false; req.Timeout=12000; req.ReadWriteTimeout=12000;
+        req.AllowAutoRedirect=false;
         try
         {
             using (var stream=req.GetRequestStream()) stream.Write(data,0,data.Length);
             using (var response=(HttpWebResponse)req.GetResponse())
-            using (var reader=new StreamReader(response.GetResponseStream()))
             {
-                var result=MiniJson.Parse(reader.ReadToEnd()) as System.Collections.Generic.Dictionary<string,object>;
+                string respText=HttpResponseReader.ReadResponseTextBounded(response,65536);
+                var result=MiniJson.Parse(respText) as System.Collections.Generic.Dictionary<string,object>;
                 object ok;
                 if (response.StatusCode==HttpStatusCode.OK && result!=null && result.TryGetValue("ok",out ok) &&
                     Object.Equals(ok,true) && MiniJson.JsonDictStr(result,"receipt")==receipt) return null;

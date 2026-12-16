@@ -79,7 +79,7 @@ internal static class AddonArchive
                 CopyLegacy(input,output,limit,length);
             },limit<length);
         }
-        finally { if (temp!=null) File.Delete(temp); }
+        finally { if (temp!=null) { try { File.Delete(temp); } catch {} } }
         output.Position=0;
         return length;
     }
@@ -120,10 +120,15 @@ internal static class AddonArchive
                     switch (line.Substring(0,k))
                     {
                         case "Path": e.Name = value; break;
-                        case "Size": e.Size = Int64.Parse(value,System.Globalization.CultureInfo.InvariantCulture); break;
+                        case "Size":
+                        {
+                            long sz;
+                            e.Size = Int64.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out sz) ? sz : -1;
+                            break;
+                        }
                         case "CRC": e.HasCrc = UInt32.TryParse(value,System.Globalization.NumberStyles.HexNumber,null,out e.Crc); break;
                         case "Folder": e.Folder |= value == "+"; break;
-                        case "Attributes": e.Folder |= value.StartsWith("D"); break;
+                        case "Attributes": e.Folder |= value.StartsWith("D", StringComparison.OrdinalIgnoreCase); break;
                         case "Encrypted": if (value == "+") throw new IOException("请先解密压缩包。"); break;
                         case "Symbolic Link": case "Hard Link": if (value.Length > 0) throw new IOException("不支持链接文件。"); break;
                     }

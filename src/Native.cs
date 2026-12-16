@@ -62,7 +62,15 @@ public static class Native
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
     [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint mapType);
+
+    internal static bool IsWindowResponsive(IntPtr hwnd, int timeoutMs)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        UIntPtr res;
+        return SendMessageTimeout(hwnd, 0, UIntPtr.Zero, IntPtr.Zero, 0x0002 /* SMTO_ABORTIFHUNG */, (uint)Math.Max(50, timeoutMs), out res) != IntPtr.Zero;
+    }
 
     // ===== 输入法切换（避免中文输入法吞键）=====
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint idThread);
@@ -749,9 +757,23 @@ public static class Native
         if ((long)w * h > 34000000) { method = "too_large"; return null; }
 
         bool isFg = (GetForegroundWindow() == hwnd);
+        bool responsive = IsWindowResponsive(hwnd, 500);
         Bitmap bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         try
         {
+            if (!responsive)
+            {
+                if (isFg && GetForegroundWindow() == hwnd)
+                {
+                    using (var g = Graphics.FromImage(bmp))
+                        g.CopyFromScreen(origin.x, origin.y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                    method = "screen_hung_fg";
+                    return bmp;
+                }
+                method = "hung_bg";
+                bmp.Dispose();
+                return null;
+            }
             bool pwOk = false;
             using (var g = Graphics.FromImage(bmp))
             {

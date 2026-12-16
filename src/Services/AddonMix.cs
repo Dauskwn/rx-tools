@@ -152,6 +152,6 @@ internal sealed partial class AddonLibrary
             SaveImported(candidate,mix.Name,batch.Notes,null,recipe);
             return candidate.Id;
         }
-        finally { try { Directory.Delete(stage,true); } catch (IOException) {} }
+        finally { try { Directory.Delete(stage,true); } catch (IOException) {} catch (UnauthorizedAccessException) {} }
     }
 }

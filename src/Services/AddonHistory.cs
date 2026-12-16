@@ -119,7 +119,11 @@ internal sealed partial class AddonLibrary
         try
         {
             Plain(HistoryPending);
-            if (String.IsNullOrEmpty(revision) || !ReadSmall(HistoryPending,HistoryBytes).StartsWith(revision+"\t",StringComparison.Ordinal)) return;
+            if (String.IsNullOrEmpty(revision) || !ReadSmall(HistoryPending,HistoryBytes).StartsWith(revision+"\t",StringComparison.Ordinal))
+            {
+                File.Delete(HistoryPending);
+                return;
+            }
             if (!committed) { File.Delete(HistoryPending); return; }
             if (File.Exists(HistoryFile)) { Plain(HistoryFile); File.Replace(HistoryPending,HistoryFile,null); }
             else File.Move(HistoryPending,HistoryFile);

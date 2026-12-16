@@ -446,33 +446,33 @@ public partial class MainForm
                 && cached.GetLiveRemainSec(baseTicks) <= 1060 && cached.GetLiveRemainSec(baseTicks) >= 1058
                 && cached.GetLiveRemainSec(baseTicks + 71 * freq) == -1, "");
             string roundJson1 = "{\"ok\":true,\"server_time\":1796800000,\"servers\":["
-                + "{\"ip\":\"192.0.2.21\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":730,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
-                + "{\"ip\":\"192.0.2.22\",\"port\":27852,\"rounds_left\":3,\"round_time_left\":10,\"round_phase\":\"核弹倒计时\",\"updated_at\":1796800000},"
-                + "{\"ip\":\"192.0.2.23\",\"port\":27235,\"rounds_left\":4,\"round_time_left\":1475,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
-                + "{\"ip\":\"192.0.2.24\",\"port\":27076,\"rounds_left\":-1,\"round_time_left\":-1,\"round_phase\":\"空闲\",\"updated_at\":1796800000}"
+                + "{\"ip\":\"192.0.2.1\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":730,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
+                + "{\"ip\":\"192.0.2.2\",\"port\":27852,\"rounds_left\":3,\"round_time_left\":10,\"round_phase\":\"核弹倒计时\",\"updated_at\":1796800000},"
+                + "{\"ip\":\"192.0.2.3\",\"port\":27235,\"rounds_left\":4,\"round_time_left\":1475,\"round_phase\":\"回合中\",\"updated_at\":1796800000},"
+                + "{\"ip\":\"192.0.2.4\",\"port\":27076,\"rounds_left\":-1,\"round_time_left\":-1,\"round_phase\":\"空闲\",\"updated_at\":1796800000}"
                 + "]}";
             var stMap = new Dictionary<string, ServerRoundState>(StringComparer.OrdinalIgnoreCase);
             var rs1 = ServerStatusService.ParseServerStatusJson(roundJson1, baseTicks);
             ServerStatusService.MergeServerRoundStates(stMap, rs1);
             int bk1, bkNuke, bk5k, bkIdle;
-            string c1 = ServerStatusService.FormatRoundCell(stMap["192.0.2.21:27852"], baseTicks, out bk1);
-            string cNuke = ServerStatusService.FormatRoundCell(stMap["192.0.2.22:27852"], baseTicks, out bkNuke);
-            string c5k = ServerStatusService.FormatRoundCell(stMap["192.0.2.23:27235"], baseTicks, out bk5k);
-            string cIdle = ServerStatusService.FormatRoundCell(stMap["192.0.2.24:27076"], baseTicks, out bkIdle);
+            string c1 = ServerStatusService.FormatRoundCell(stMap["192.0.2.1:27852"], baseTicks, out bk1);
+            string cNuke = ServerStatusService.FormatRoundCell(stMap["192.0.2.2:27852"], baseTicks, out bkNuke);
+            string c5k = ServerStatusService.FormatRoundCell(stMap["192.0.2.3:27235"], baseTicks, out bk5k);
+            string cIdle = ServerStatusService.FormatRoundCell(stMap["192.0.2.4:27076"], baseTicks, out bkIdle);
 
             // 命中同一份 15s 边缘缓存时不刷新本地 ReceivedTicks 起点
             var rsSame = ServerStatusService.ParseServerStatusJson(roundJson1, baseTicks + freq * 12);
             ServerStatusService.MergeServerRoundStates(stMap, rsSame);
-            bool sameCacheKept = (stMap["192.0.2.21:27852"].ReceivedTicks == baseTicks);
+            bool sameCacheKept = (stMap["192.0.2.1:27852"].ReceivedTicks == baseTicks);
 
             // 服务端新快照更新倒计时 + 超过 90 秒过期回落
             string roundJsonNext = "{\"ok\":true,\"server_time\":1796800020,\"servers\":["
-                + "{\"ip\":\"192.0.2.21\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":710,\"round_phase\":\"回合中\",\"updated_at\":1796800020}"
+                + "{\"ip\":\"192.0.2.1\",\"port\":27852,\"rounds_left\":7,\"round_time_left\":710,\"round_phase\":\"回合中\",\"updated_at\":1796800020}"
                 + "]}";
             ServerStatusService.MergeServerRoundStates(stMap, ServerStatusService.ParseServerStatusJson(roundJsonNext, baseTicks + freq * 20));
             int bkNext;
-            string cNext = ServerStatusService.FormatRoundCell(stMap["192.0.2.21:27852"], baseTicks + freq * 25, out bkNext);
-            bool staleOk = stMap["192.0.2.21:27852"].GetLiveRemainSec(baseTicks + freq * 120) == -1;
+            string cNext = ServerStatusService.FormatRoundCell(stMap["192.0.2.1:27852"], baseTicks + freq * 25, out bkNext);
+            bool staleOk = stMap["192.0.2.1:27852"].GetLiveRemainSec(baseTicks + freq * 120) == -1;
 
             // 中转站优先 + 中转挂掉自动直连源站 + 双挂汇总报错
             int fbCalls = 0;
@@ -505,13 +505,17 @@ public partial class MainForm
                 && sameCacheKept
                 && cNext == "剩7局 11:45" && bkNext == 1 && staleOk
                 && fbCalls == 1 && fbProxyOk != null && !usedFb1
-                && fbDirectOk != null && usedFb2 && fbDirectOk.ContainsKey("192.0.2.21:27852")
+                && fbDirectOk != null && usedFb2 && fbDirectOk.ContainsKey("192.0.2.1:27852")
                 && fbBothFail == null && fbErr3.Contains("proxy=") && fbErr3.Contains("direct=")
-                && ServerStatusService.SERVER_STATUS_API_URL == "https://rx-tools.pages.dev/api/server-status"
+                && ServerStatusService.SERVER_STATUS_API_URL == "https://rx-status-proxy-pcqdkjlaby.cn-hangzhou.fcapp.run"
                 && ServerStatusService.SERVER_STATUS_DIRECT_URL == "https://neomio.nigigasaki.live/status.php"
                 && IsAllowedServerStatusUrl(ServerStatusService.SERVER_STATUS_API_URL, ServerStatusService.SERVER_STATUS_API_URL)
+                && !IsAllowedServerStatusUrl(ServerStatusService.SERVER_STATUS_API_URL, "https://rx-status-proxy-pcqdkjlaby.cn-hangzhou.fcapp.run/other")
+                && !IsAllowedServerStatusUrl("https://rx-tools.pages.dev/api/server-status", "https://rx-tools.pages.dev/api/server-status")
                 && IsAllowedServerStatusUrl(ServerStatusService.SERVER_STATUS_DIRECT_URL, ServerStatusService.SERVER_STATUS_DIRECT_URL + "?_=123")
                 && !IsAllowedServerStatusUrl(ServerStatusService.SERVER_STATUS_API_URL, ServerStatusService.SERVER_STATUS_DIRECT_URL)
+                && !IsAllowedServerStatusUrl(ServerStatusService.SERVER_STATUS_API_URL, "https://rx-status-proxy-pcqdkjlaby.cn-hangzhou.fcapp.run:8443/")
+                && !IsAllowedServerStatusUrl(ServerStatusService.SERVER_STATUS_API_URL, "https://user@rx-status-proxy-pcqdkjlaby.cn-hangzhou.fcapp.run/")
                 && !IsAllowedServerStatusUrl("http://neomio.nigigasaki.live/status.php", "http://neomio.nigigasaki.live/status.php")
                 && !IsAllowedUpdateUrl(ServerStatusService.SERVER_STATUS_DIRECT_URL, true),
                 string.Format("c1={0} nuke={1} 5k={2} idle={3} sc={4} next={5} st={6} fb1={7} fb2={8}",

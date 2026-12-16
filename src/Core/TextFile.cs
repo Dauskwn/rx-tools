@@ -33,7 +33,7 @@ internal static class TextFile
     {
         return AtomicWrite(path, delegate(Stream stream)
         {
-            using (var writer = new StreamWriter(stream, Encoding.UTF8)) writer.Write(content ?? "");
+            using (var writer = new StreamWriter(stream, Encoding.UTF8, 4096, true)) writer.Write(content ?? "");
         });
     }
 
@@ -54,6 +54,7 @@ internal static class TextFile
             {
                 tmp = candidate;
                 write(stream);
+                if (stream.CanWrite) stream.Flush(true);
             }
             if (replace) File.Replace(tmp, path, null);
             else File.Move(tmp, path);

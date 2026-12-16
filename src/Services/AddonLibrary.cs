@@ -201,13 +201,30 @@ internal sealed partial class AddonLibrary
                     if (File.Exists(meta+".workshop")) ReadSource(pack,meta+".workshop");
                     pack.HasRecipe=File.Exists(meta+".mix");
                 }
-                foreach (string file in Walk(dir,0))
+                if (!owned)
                 {
-                    string rel=file.Substring(dir.Length+1);
-                    pack.Files.Add(rel);
-                    var info=new FileInfo(file);
-                    pack.Bytes+=info.Length;
-                    if (owned && !removed) pack.Stamps.Add(rel,Tuple.Create(info.Length,info.LastWriteTimeUtc.Ticks));
+                    try
+                    {
+                        foreach (string file in Walk(dir,0))
+                        {
+                            string rel=file.Substring(dir.Length+1);
+                            pack.Files.Add(rel);
+                            pack.Bytes+=new FileInfo(file).Length;
+                        }
+                    }
+                    catch (IOException ex) { Native.LogWarn("AddonScanUnmanaged", ex); continue; }
+                    catch (UnauthorizedAccessException ex) { Native.LogWarn("AddonScanUnmanaged", ex); continue; }
+                }
+                else
+                {
+                    foreach (string file in Walk(dir,0))
+                    {
+                        string rel=file.Substring(dir.Length+1);
+                        pack.Files.Add(rel);
+                        var info=new FileInfo(file);
+                        pack.Bytes+=info.Length;
+                        if (!removed) pack.Stamps.Add(rel,Tuple.Create(info.Length,info.LastWriteTimeUtc.Ticks));
+                    }
                 }
                 if (removed) pack.BinDigest=Digest(pack.Dir,pack.Files);
                 result.Add(pack);
@@ -433,6 +450,7 @@ internal sealed partial class AddonLibrary
         {
             if (++Count > 10000) throw new IOException("单包文件过多。");
             name = name.Replace('\\','/');
+            while (name.StartsWith("./", StringComparison.Ordinal)) name = name.Substring(2);
             string[] parts = name.Split('/');
             foreach (string part in parts)
                 if (part.Length == 0 || part.EndsWith(".") || part.EndsWith(" ") || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
@@ -628,7 +646,7 @@ internal sealed partial class AddonLibrary
             }
             return imported;
         }
-        finally { try { Directory.Delete(stage,true); } catch (IOException) {} }
+        finally { try { Directory.Delete(stage,true); } catch (IOException) {} catch (UnauthorizedAccessException) {} }
     }
 
     void SaveImported(Pack candidate,string label,List<string> notes,string workshopMeta=null,string recipe=null)
@@ -646,7 +664,14 @@ internal sealed partial class AddonLibrary
             if (recipe!=null && !TextFile.AtomicWriteText(mix,recipe)) throw new IOException("无法保存组合来源。");
             Directory.Move(candidate.Dir,target);
         }
-        catch { File.Delete(meta); File.Delete(note); File.Delete(workshop); File.Delete(mix); throw; }
+        catch
+        {
+            foreach (string p in new[] { meta, note, workshop, mix })
+            {
+                try { if (File.Exists(p)) File.Delete(p); } catch { }
+            }
+            throw;
+        }
         candidate.Dir=target; candidate.Name=label;
     }
 }

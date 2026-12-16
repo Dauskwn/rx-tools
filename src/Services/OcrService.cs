@@ -381,6 +381,7 @@ internal sealed class OcrService
             if (fullBmp == null)
             {
                 if (capMethod == "minimized") return "minimized";
+                if (capMethod == "hung_bg") return "hung";
                 if (capMethod == "pw_blank" || capMethod == "pw_fail") return "occluded_blank";
                 return "fail";
             }

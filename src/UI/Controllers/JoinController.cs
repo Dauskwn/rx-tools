@@ -653,7 +653,7 @@ public partial class MainForm
                     StopActiveJoin("检测到插件加载画面，已停止重试", "enter-mode: ocr 加载插件 x2 -> joined, stop");
                     return;
                 }
-                if (scene == "loading" || scene == "connecting")
+                if (scene == "loading" || scene == "connecting" || (joinSession.Watching && scene == "hung"))
                 {
                     if (joinSession.Watching) joinSession.ObserveDialog(dialog, sample);
                     joinSession.OcrLoadingHits = 0;

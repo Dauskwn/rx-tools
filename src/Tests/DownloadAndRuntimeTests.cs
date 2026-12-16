@@ -53,6 +53,36 @@ public partial class MainForm
             && !IsAllowedRedirectTarget("https://rx-tools.pages.dev/a", "http://cdn.example.com/b", true)
             && !IsAllowedRedirectTarget("https://rx-tools.pages.dev/a", "http://127.0.0.1:8080/b", true)
             && IsAllowedRedirectTarget("http://127.0.0.1:18080/a", "http://127.0.0.1:18080/b", true), "");
+        bool ossAdminAllowed = !IsAllowedUpdateUrl("https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/admin/version.json", false);
+        string[] candAdminOss = BuildUpdateCandidateUrls("https://rx-toolbox.pages.dev/Rx%E5%B7%A5%E5%85%B7%E7%AE%B1.exe", true);
+        string[] candPlayerCf = BuildUpdateCandidateUrls("https://rx-tools.pages.dev/version.json", false);
+        string[] candGalleryCf = BuildUpdateCandidateUrls("https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/admin/gallery.bin?v=abc123", false);
+        string[] candPlayerOss = BuildUpdateCandidateUrls("https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/player/servers.json", true);
+        string[] candApi = BuildUpdateCandidateUrls("https://rx-tools.pages.dev/api/server-status", true);
+        string[] candLoop = BuildUpdateCandidateUrls("http://127.0.0.1:18080/version.json", true);
+        string[] candGh = BuildUpdateCandidateUrls("https://github.com/Dauskwn/rx-tools/releases/download/v1.9.2/a.exe", true);
+        chk("阿里云 OSS 白名单与策略 A 双源映射校验",
+            IsAllowedUpdateUrl("https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/player/version.json", false)
+            && ossAdminAllowed
+            && !IsAllowedUpdateUrl("https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/version.json", true)
+            && !IsAllowedUpdateUrl("https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/other/a.exe", true)
+            && !IsAllowedUpdateUrl("http://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/player/a.exe", true)
+            && !IsAllowedUpdateUrl("https://evil-rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/player/a.exe", true)
+            && candAdminOss.Length == 2
+            && candAdminOss[0] == "https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/admin/Rx%E5%B7%A5%E5%85%B7%E7%AE%B1.exe"
+            && candAdminOss[1] == "https://rx-toolbox.pages.dev/Rx%E5%B7%A5%E5%85%B7%E7%AE%B1.exe"
+            && candPlayerCf.Length == 2
+            && candPlayerCf[0] == "https://rx-tools.pages.dev/version.json"
+            && candPlayerCf[1] == "https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/player/version.json"
+            && candGalleryCf.Length == 2
+            && candGalleryCf[0] == "https://rx-toolbox.pages.dev/gallery.bin?v=abc123"
+            && candGalleryCf[1] == "https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/admin/gallery.bin?v=abc123"
+            && candPlayerOss.Length == 2
+            && candPlayerOss[0] == "https://rx-toolbox-updates.oss-cn-hangzhou.aliyuncs.com/player/servers.json"
+            && candPlayerOss[1] == "https://rx-tools.pages.dev/servers.json"
+            && candApi.Length == 1 && candApi[0] == "https://rx-tools.pages.dev/api/server-status"
+            && candLoop.Length == 1 && candLoop[0] == "http://127.0.0.1:18080/version.json"
+            && candGh.Length == 1 && candGh[0] == "https://github.com/Dauskwn/rx-tools/releases/download/v1.9.2/a.exe", "");
         using (var testBmp = new Bitmap(32, 16, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
         {
             using (var g = Graphics.FromImage(testBmp)) g.Clear(Color.Black);

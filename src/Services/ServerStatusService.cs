@@ -50,7 +50,7 @@ internal sealed class StatusRoutes
 
 internal static class ServerStatusService
 {
-    internal const string SERVER_STATUS_API_URL = "https://rx-tools.pages.dev/api/server-status";
+    internal const string SERVER_STATUS_API_URL = "https://rx-status-proxy-pcqdkjlaby.cn-hangzhou.fcapp.run";
     internal const string SERVER_STATUS_DIRECT_URL = "https://neomio.nigigasaki.live/status.php";
 
     internal static Dictionary<string, ServerRoundState> FetchServerStatusWithFallback(

@@ -433,7 +433,7 @@ public partial class MainForm
             {
                 long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 parsed = ServerStatusService.FetchServerStatusWithFallback(
-                    delegate(string targetUrl) { return HttpGetStatusText(targetUrl, 4500); },
+                    delegate(string targetUrl) { return HttpGetStatusText(targetUrl, 8000); },
                     nowTicks, out usedFallback, out errMsg, srvStatusRoutes);
                 if (parsed != null)
                 {
@@ -1227,7 +1227,7 @@ public partial class MainForm
                 {
                     if (string.IsNullOrEmpty(updUrl) || !IsAllowedUpdateUrl(updUrl))
                         throw new Exception("未配置线上更新地址");
-                    string verJson = HttpGetText(updUrl, 10000);
+                    string verJson = HttpGetTextWithMirrors(updUrl, 10000, false);
                     url = MiniJson.JsonField(verJson, "serversUrl");
                     sha = MiniJson.JsonField(verJson, "serversSha256");
                     if (string.IsNullOrEmpty(url)) emptyRemote = true;
@@ -1236,7 +1236,7 @@ public partial class MainForm
                 {
                     if (!IsAllowedUpdateUrl(url))
                         throw new Exception("线上服务器地址不符合 HTTPS 安全策略");
-                    byte[] rawBytes = HttpGetBytesWithFallback(url, 10000, "RXToolbox/" + AppInfo.APP_VERSION_NUM, 256 * 1024);
+                    byte[] rawBytes = HttpGetBytesWithMirrors(url, 10000, "RXToolbox/" + AppInfo.APP_VERSION_NUM, 256 * 1024, true);
                     if (!string.Equals(Sha256Bytes(rawBytes), sha, StringComparison.OrdinalIgnoreCase))
                         throw new Exception("服务器列表校验不一致");
                     parsed = ServerListService.ParseRemoteServersText(Encoding.UTF8.GetString(rawBytes));
