@@ -18,8 +18,14 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
-    void LoadFavs() { favList = ServerListService.LoadFavorites(paths.Favorites); }
-    bool SaveFavs() { return ServerListService.SaveFavorites(paths.Favorites, favList); }
+    bool favoritesReadFailed;
+    void LoadFavs()
+    {
+        string[] loaded = ServerListService.LoadFavorites(paths.Favorites);
+        favoritesReadFailed = loaded == null;
+        if (!favoritesReadFailed) favList = loaded;
+    }
+    bool SaveFavs() { return !favoritesReadFailed && ServerListService.SaveFavorites(paths.Favorites, favList); }
 
     int laidW = -1, laidH = -1;
 
@@ -625,7 +631,7 @@ public partial class MainForm
                 int tCount = (joinSession.Targets == null) ? 0 : joinSession.Targets.Count;
                 int remCd = joinSession.SlotWatchCooldownRemainSec();
                 string stTxt = (remCd > 0)
-                    ? ("冷却保护 " + remCd + "s · " + joinSession.LastEvent)
+                    ? ((joinSession.RosterGuard ? "核对名单 " : "冷却保护 ") + remCd + "s · " + joinSession.LastEvent)
                     : (string.IsNullOrEmpty(joinSession.LastEvent) ? "正在等待空位…" : joinSession.LastEvent);
                 lblJoinHint.Text = string.Format(
                     "{0} · {1}\r\n已等待 {2} · 监测 {3} 台服务器 · 第 {4} 轮 · 查询成功 {5} 次 / 失败 {6} 次",

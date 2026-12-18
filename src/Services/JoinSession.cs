@@ -6,12 +6,40 @@ using System.Threading;
 
 internal sealed class JoinSession
 {
+    // 同一 Windows 会话内的管理版、玩家版和 DEV 共用。进程退出时系统自动关闭句柄。
+    EventWaitHandle joinLease;
+    internal bool TryReserveJoin(string name)
+    {
+        if (joinLease != null) return false;
+        bool created;
+        var handle = new EventWaitHandle(false, EventResetMode.ManualReset, name, out created);
+        if (!created) { handle.Dispose(); return false; }
+        joinLease = handle;
+        return true;
+    }
+
     internal bool Active { get; private set; }
     internal bool Typing { get; private set; }
     internal bool Watching { get; private set; }
     internal bool SawConfirmFail = false;
     internal bool CooldownExtended = false;
     internal int EndOcrChecks = 0;
+    internal const string Unresponsive = "游戏暂时无响应";
+    internal string HoldText { get { return OcrBlockedReason == Unresponsive ? "等待游戏响应" : "确认加载中"; } }
+
+    // 无响应期间前台截图可能是旧帧，空白或未知画面不能解除保护。
+    internal bool HoldUncertain(string scene)
+    {
+        if (!Watching) return false;
+        if (scene != "hung" && (!OcrHoldSend || scene == "loading" || scene == "connecting"
+            || scene == "loading_plugin" || scene == "menu" || scene == "list")) return false;
+        if (scene == "hung") OcrBlockedReason = Unresponsive;
+        OcrHoldSend = true;
+        SawConfirmFail = false;
+        OcrLoadingHits = 0;
+        return true;
+    }
+
     internal string OcrBlockedReason = "";
 
     internal int Generation = 0;
@@ -26,17 +54,95 @@ internal sealed class JoinSession
     long firstDialogTicks;
     string firstDialogKind;
 
+    internal enum Roster { Unknown, NotFull, Loading, PossibleSelf, FullAbsent }
+    internal bool RosterGuard;
+    internal long NextRosterTicks;
+    internal int RosterHits;
+    internal string AttemptName = "";
+    long lastRosterHit;
+
+    internal static Roster CheckRoster(string nickname, int players, int capacity, List<string> names)
+    {
+        if (string.IsNullOrWhiteSpace(nickname) || capacity <= 0 || players != capacity
+            || names == null || names.Count != capacity) return Roster.Unknown;
+        foreach (string raw in names)
+        {
+            string name = (raw ?? "").Trim();
+            if (name.Length == 0 || name.Contains("�") || System.Text.RegularExpressions.Regex.IsMatch(name,
+                @"^(unconnected|connecting|loading|joining|正在加载|加载中|正在连接|连接中|载入中)", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                return Roster.Loading;
+            if (name.IndexOf(nickname.Trim(), StringComparison.OrdinalIgnoreCase) >= 0) return Roster.PossibleSelf;
+        }
+        return Roster.FullAbsent;
+    }
+
+    internal bool ObserveRoster(Roster result, long now)
+    {
+        long freq = System.Diagnostics.Stopwatch.Frequency;
+        if (!RosterGuard || now >= CooldownUntilTicks || result != Roster.FullAbsent
+            || LastOcrScene == "modal_blocked" || LastOcrScene == "hung" || LastOcrScene == "loading" || LastOcrScene == "connecting" || LastOcrScene == "nogame")
+        {
+            RosterHits = 0;
+            return false;
+        }
+        if (now - lastRosterHit > 15L * freq) RosterHits = 0;
+        if (RosterHits > 0 && now - lastRosterHit < 6L * freq) return false;
+        lastRosterHit = now;
+        return ++RosterHits >= 3;
+    }
+
+    internal bool ConfirmRosterRetry(long sample)
+    {
+        return RosterGuard && RosterHits >= 3 && sample >= lastRosterHit && sample < CooldownUntilTicks
+            && sample - lastRosterHit <= 6L * System.Diagnostics.Stopwatch.Frequency;
+    }
+
+    internal int WatchOcrIntervalMs(long now)
+    {
+        if (RosterGuard) return 1500;
+        if (now - AttemptTicks < 10L * System.Diagnostics.Stopwatch.Frequency
+            || CooldownUntilTicks - now <= 6L * System.Diagnostics.Stopwatch.Frequency) return 500;
+        return 750;
+    }
+
+    long firstHungSample, previousHungSample;
+
+    // 连接后持续无响应通常发生在读图阶段。单次超时只暂停，不判定已进服。
+    internal bool RecordScene(string scene, long sample, string dialog = "unknown")
+    {
+        if (!Watching || CooldownUntilTicks == 0 || sample < AttemptTicks) return false;
+        long freq = System.Diagnostics.Stopwatch.Frequency;
+        if (scene != "hung" || previousHungSample == 0 || sample - previousHungSample > 6L * freq)
+            firstHungSample = sample;
+        previousHungSample = scene == "hung" ? sample : 0;
+        bool likelyLoading = scene == "hung" && sample - firstHungSample >= freq;
+        LastOcrScene = scene;
+        if (scene == "hung" || scene == "loading" || scene == "loading_plugin" || scene == "connecting" || scene == "nogame") RosterHits = 0;
+        bool clearFailure = scene == "menu" || scene == "list" || IsRetryDialog(dialog);
+        if (scene == "modal_blocked" || scene == "modal_unknown" || (scene == "modal_full" && dialog != "full")) RosterHits = 0;
+        if (!clearFailure || sample < CooldownUntilTicks - 6L * System.Diagnostics.Stopwatch.Frequency)
+            EndOcrChecks = 0;
+        else EndOcrChecks++;
+        return likelyLoading;
+    }
+
     internal bool CanLaunch(string address, long now)
     {
         long until;
         return !retryAfter.TryGetValue(address, out until) || now >= until;
     }
 
+    internal static bool IsRetryDialog(string dialog)
+    {
+        return dialog == "full" || dialog == "failed" || dialog == "disconnect" || dialog == "restart";
+    }
+
     internal bool ObserveDialog(string dialog, long sample)
     {
         if (!Watching || CooldownUntilTicks == 0 || sample < AttemptTicks) return false;
         if (dialog == "clear") centerWasClear = true;
-        if (!centerWasClear || (dialog != "full" && dialog != "failed")) { firstDialogKind = null; return false; }
+        bool blocked = dialog != null && dialog.StartsWith("blocked:", StringComparison.Ordinal);
+        if (!blocked && (!centerWasClear || !IsRetryDialog(dialog))) { firstDialogKind = null; return false; }
         long freq = System.Diagnostics.Stopwatch.Frequency;
         if (dialog != firstDialogKind || sample - firstDialogTicks > 5L * freq)
         {
@@ -55,8 +161,9 @@ internal sealed class JoinSession
     internal string Summary()
     {
         if (!Active) return "未启动";
-        if (!Watching) return OcrHoldSend ? "确认加载中" : Typing ? "正在重连" : "连按回车";
-        if (CooldownUntilTicks > 0) return OcrHoldSend ? "确认加载中" : "冷却中";
+        if (!Watching) return OcrHoldSend ? HoldText : Typing ? "正在重连" : "连按回车";
+        if (CooldownUntilTicks > 0 && RosterGuard) return "核对满员名单";
+        if (CooldownUntilTicks > 0) return OcrHoldSend ? HoldText : "冷却中";
         switch (Waiting)
         {
             case WaitReason.Checking: return "确认回合中";
@@ -112,6 +219,8 @@ internal sealed class JoinSession
         if (targetIndex >= Targets.Count) targetIndex = 0;
     }
 
+    internal string PeekTarget() { return Targets.Count==0 ? "" : Targets[targetIndex]; }
+
     internal string NextTarget()
     {
         if (Targets.Count == 0) return "";
@@ -122,6 +231,7 @@ internal sealed class JoinSession
 
     internal void Stop()
     {
+        RosterGuard = false;
         Interlocked.Increment(ref Generation);
         Watching = false;
         SawConfirmFail = false;
@@ -135,6 +245,7 @@ internal sealed class JoinSession
         OcrHoldSend = false;
         OcrLoadingHits = 0;
         Active = false;
+        if (joinLease != null) { joinLease.Dispose(); joinLease = null; }
         Typing = false;
         CurrentAddress = "";
     }
@@ -181,11 +292,13 @@ internal sealed class JoinSession
 
     internal void ResumeWatch()
     {
+        RosterGuard = false;
         CooldownUntilTicks = 0;
         CooldownExtended = false;
         EndOcrChecks = 0;
         SawConfirmFail = false;
         OcrBlockedReason = "";
+        OcrHoldSend = false;
         CurrentAddress = "";
         Interlocked.Exchange(ref Claimed, 0);
         NextPollTicks = 0;
@@ -193,10 +306,18 @@ internal sealed class JoinSession
         Waiting = WaitReason.Slots;
     }
 
-    internal void BeginCooldown()
+    internal void BeginCooldown(string nickname = "", long clearBaseline = 0)
     {
+        RosterGuard = false;
+        RosterHits = 0;
+        NextRosterTicks = 0;
+        AttemptName = (nickname ?? "").Trim();
+        TapOcrFail = 0;
+        previousHungSample = 0;
+        LastOcrScene = "";
         AttemptTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        centerWasClear = false;
+        centerWasClear = clearBaseline > 0 && clearBaseline <= AttemptTicks
+            && AttemptTicks - clearBaseline <= 5L * System.Diagnostics.Stopwatch.Frequency;
         firstDialogKind = null;
         if (!string.IsNullOrEmpty(CurrentAddress))
             retryAfter[CurrentAddress] = AttemptTicks + 30L * System.Diagnostics.Stopwatch.Frequency;

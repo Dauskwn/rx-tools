@@ -218,6 +218,7 @@ public partial class MainForm
 
     void ReleaseHotkeys()
     {
+        ReleaseFilterKeys();
         ReleaseCardKeys();
         for (int id = 1; id <= HK_COUNT; id++)
         {
@@ -363,6 +364,7 @@ public partial class MainForm
 
     void UpdateHotkeyLabels()
     {
+        if (filterKeyHint!=null) RefreshFilterKeyHint();
         try
         {
             if (btnAuto != null) UpdateStartButton();

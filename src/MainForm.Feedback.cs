@@ -16,6 +16,7 @@ public partial class MainForm
         if (string.IsNullOrEmpty(line)) return "";
         string s = line.Replace('\r', ' ').Replace('\n', ' ').Replace('\0', ' ').Trim();
         if (s.Length == 0) return "";
+        s = Regex.Replace(s, @"(?:[A-Za-z]:)?[\\/]Users[\\/][^\\/""'<>\r\n]+(?=[\\/])", @"<USER>", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"(?:[A-Za-z]:)?[\\/]Users[\\/][^\\/\s""']+", @"<USER>", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"(?i)\b(HubKeyEnc|HubKey|token|key|password)\s*=\s*\S+", "$1=***");
         s = Regex.Replace(s, @"\b\d{17}\b", "<ID>");
@@ -157,50 +158,126 @@ public partial class MainForm
     static string SendFeedback(string body,string receipt)
     {
         var data=Encoding.UTF8.GetBytes("{\"receipt\":\""+receipt+"\","+body+"}");
-        var req=CreateHttpRequest("https://rx-tools.pages.dev/api/feedback",12000,"RXToolbox/"+AppInfo.APP_VERSION_NUM,true);
-        req.Method="POST"; req.ContentType="application/json; charset=utf-8"; req.ContentLength=data.Length;
-        req.AllowAutoRedirect=false;
-        try
+        for (int attempt=0;attempt<2;attempt++)
         {
-            using (var stream=req.GetRequestStream()) stream.Write(data,0,data.Length);
-            using (var response=(HttpWebResponse)req.GetResponse())
+            bool useProxy=attempt==0;
+            var req=CreateHttpRequest("https://rx-tools.pages.dev/api/feedback",12000,"RXToolbox/"+AppInfo.APP_VERSION_NUM,useProxy);
+            req.Method="POST"; req.ContentType="application/json; charset=utf-8"; req.ContentLength=data.Length;
+            req.AllowAutoRedirect=false;
+            try
             {
-                string respText=HttpResponseReader.ReadResponseTextBounded(response,65536);
-                var result=MiniJson.Parse(respText) as System.Collections.Generic.Dictionary<string,object>;
-                object ok;
-                if (response.StatusCode==HttpStatusCode.OK && result!=null && result.TryGetValue("ok",out ok) &&
-                    Object.Equals(ok,true) && MiniJson.JsonDictStr(result,"receipt")==receipt) return null;
+                using (var stream=req.GetRequestStream()) stream.Write(data,0,data.Length);
+                using (var response=(HttpWebResponse)req.GetResponse())
+                {
+                    string respText=HttpResponseReader.ReadResponseTextBounded(response,65536);
+                    var result=MiniJson.Parse(respText) as System.Collections.Generic.Dictionary<string,object>;
+                    object ok;
+                    if (response.StatusCode==HttpStatusCode.OK && result!=null && result.TryGetValue("ok",out ok) &&
+                        Object.Equals(ok,true) && MiniJson.JsonDictStr(result,"receipt")==receipt) return null;
+                }
+                return "未收到提交确认，请稍后重试。";
             }
-        }
-        catch (WebException ex)
-        {
-            using (var response=ex.Response as HttpWebResponse)
+            catch (WebException ex)
             {
-                if (response!=null && (int)response.StatusCode==429) return "提交较频繁，请稍后重试。";
-                if (response!=null && (int)response.StatusCode==400) return "请检查填写内容后重试。";
+                if (ex.Response!=null)
+                {
+                    using (var response=ex.Response as HttpWebResponse)
+                    {
+                        if (response!=null && (int)response.StatusCode==429) return "提交较频繁，请稍后重试。";
+                        if (response!=null && (int)response.StatusCode==400) return "请检查填写内容后重试。";
+                    }
+                    return "未收到提交确认，请稍后重试。";
+                }
+                if (useProxy) continue;
             }
         }
         return "未收到提交确认，请稍后重试。";
     }
 
+    // RX 图床按内容摘要生成 PNG 直链。提交前可精确计算正文长度，重试复用已上传的图片。
+    internal sealed class FeedbackShot
+    {
+        internal readonly byte[] Bytes;
+        internal readonly string Url;
+        internal bool Uploaded;
+        internal string UnsavedToken;
+        internal FeedbackShot(byte[] png)
+        {
+            Bytes = png;
+            Url = "https://rx-tools.pages.dev/img/" + Sha256Bytes(png).Substring(0, 24).ToLowerInvariant() + ".png";
+        }
+    }
+
+    internal static string FeedbackMessage(string text, List<FeedbackShot> shots, string diagnostics)
+    {
+        var message = new StringBuilder(text.Trim());
+        foreach (var shot in shots)
+        {
+            if (message.Length != 0) message.Append('\n');
+            message.Append("[截图] ").Append(shot.Url);
+        }
+        if (message.Length > 1000) return null;
+        return AppendDiagnosticsToFeedback(message.ToString(), diagnostics, 1000);
+    }
+
+    internal static string UploadFeedbackShots(List<FeedbackShot> shots, Func<FeedbackShot, string> upload)
+    {
+        foreach (var shot in shots)
+        {
+            if (shot.Uploaded && string.IsNullOrEmpty(shot.UnsavedToken)) continue;
+            string error = upload(shot);
+            if (error != null) return error;
+            shot.Uploaded = true;
+        }
+        return null;
+    }
+
+    string UploadFeedbackShot(FeedbackShot shot)
+    {
+        if (!shot.Uploaded)
+        {
+            long used, quota;
+            bool dedup, pending;
+            string token, error;
+            string url = ImageHostingService.UploadImageBytesToCf(shot.Bytes, "feedback.png",
+                out token, out used, out quota, out dedup, out pending, out error);
+            if (string.IsNullOrEmpty(url)) return "截图上传失败：" + error;
+            if (url != shot.Url) return "截图地址校验失败，反馈未提交。";
+            shot.Uploaded = true;
+            shot.UnsavedToken = token;
+        }
+        if (!string.IsNullOrEmpty(shot.UnsavedToken))
+        {
+            if (!imageStore.SaveDeleteToken(shot.Url, shot.UnsavedToken))
+                return "截图已上传，但删除凭证保存失败。请检查本机目录后重试。";
+            shot.UnsavedToken = null;
+        }
+        return null;
+    }
+
     void ShowFeedback()
     {
-        using (var dialog=AddonWindow("意见反馈",510,432))
+        using (var dialog=AddonWindow("意见反馈",510,490))
         {
             var kind=new ThemedComboBox { DropDownStyle=ComboBoxStyle.DropDownList,Left=16,Top=44,Width=152,AccessibleName="反馈类型" };
             kind.Items.AddRange(new[]{"遇到故障","不好使用","功能建议","其他"}); kind.SelectedIndex=3;
             var area=new TextBox { Left=180,Top=44,Width=314,MaxLength=64,AccessibleName="相关功能",Text=lblHeaderTitle==null?"工具箱":lblHeaderTitle.Text };
             var message=new TextBox { Left=16,Top=108,Width=478,Height=145,MaxLength=1000,Multiline=true,ScrollBars=ScrollBars.Vertical,AccessibleName="反馈内容" };
-            var contact=new TextBox { Left=16,Top=286,Width=478,MaxLength=100,AccessibleName="联系方式（可选）" };
-            var chkDiag=new CheckBox { Left=16,Top=316,Width=386,Height=24,Text="附带脱敏环境与最近错误摘要（便于排查问题）",Checked=true };
-            var lnkPreview=new LinkLabel { Left=410,Top=319,Width=84,Height=22,Text="预览摘要",TextAlign=System.Drawing.ContentAlignment.MiddleRight };
-            var status=new Label { Left=16,Top=349,Width=478,Height=26,Text="" };
-            var send=new Button { Text="提交反馈",Left=260,Top=384,Width=120,Height=34,Enabled=false };
-            var cancel=new Button { Text="取消",Left=390,Top=384,Width=104,Height=34,DialogResult=DialogResult.Cancel };
+            var contact=new TextBox { Left=16,Top=332,Width=478,MaxLength=100,AccessibleName="联系方式（可选）" };
+            var chkDiag=new CheckBox { Left=16,Top=364,Width=386,Height=24,Text="附带脱敏环境与最近错误摘要（便于排查问题）",Checked=true };
+            var lnkPreview=new LinkLabel { Left=410,Top=367,Width=84,Height=22,Text="预览摘要",TextAlign=System.Drawing.ContentAlignment.MiddleRight };
+            var status=new Label { Left=16,Top=393,Width=478,Height=40,Text="截图仅在点击提交并确认后上传。" };
+            var send=new Button { Text="提交反馈",Left=260,Top=442,Width=120,Height=34,Enabled=false };
+            var cancel=new Button { Text="取消",Left=390,Top=442,Width=104,Height=34,DialogResult=DialogResult.Cancel };
+            var shots=new List<FeedbackShot>();
+            var picker=new ThemedComboBox { DropDownStyle=ComboBoxStyle.DropDownList,Left=16,Top=263,Width=292,AccessibleName="反馈截图" };
+            var preview=new Button { Left=316,Top=260,Width=84,Height=32,Text="预览截图" };
+            var remove=new Button { Left=410,Top=260,Width=84,Height=32,Text="移除" };
             dialog.Controls.AddRange(new Control[]{
                 new Label { Text="反馈类型",Left=16,Top=14,Width=150 },new Label { Text="相关功能（可修改）",Left=180,Top=14,Width=300 },kind,area,
-                new Label { Text="遇到了什么问题，或希望怎样改进？（最多 1000 字）",Left=16,Top=80,Width=478 },message,
-                new Label { Text="联系方式（可选，仅用于跟进本次反馈）",Left=16,Top=260,Width=478 },contact,chkDiag,lnkPreview,status,send,cancel});
+                new Label { Text="反馈内容（含截图链接最多 1000 字，Ctrl+V 粘贴截图）",Left=16,Top=80,Width=478 },message,
+                picker,preview,remove,
+                new Label { Text="联系方式（可选，仅用于跟进本次反馈）",Left=16,Top=304,Width=478 },contact,chkDiag,lnkPreview,status,send,cancel});
             lnkPreview.LinkClicked+=delegate {
                 string diag=BuildFeedbackDiagnostics(Native.LogPath,GetDpiScalePctSafe());
                 using (var pv=AddonWindow("脱敏环境摘要预览",500,300))
@@ -216,30 +293,109 @@ public partial class MainForm
                 }
             };
             dialog.CancelButton=cancel; dialog.ActiveControl=message;
-            EventHandler validate=delegate { send.Enabled=message.Text.Trim().Length>0 && area.Text.Trim().Length>0; };
-            message.TextChanged+=validate; area.TextChanged+=validate;
             bool sending=false;
+            EventHandler validate=delegate {
+                send.Enabled=!sending && (message.Text.Trim().Length>0 || shots.Count>0) && area.Text.Trim().Length>0;
+                preview.Enabled=remove.Enabled=picker.Enabled=!sending && shots.Count>0;
+            };
+            Action<int> refreshShots=delegate(int selected) {
+                picker.Items.Clear();
+                if (shots.Count==0) picker.Items.Add("暂无截图");
+                for (int i=0;i<shots.Count;i++)
+                    picker.Items.Add(string.Format("截图 {0} · {1:0.00} MB · {2}",i+1,shots[i].Bytes.Length/1048576.0,
+                        shots[i].Uploaded?"已上传":"仅本机"));
+                picker.SelectedIndex=Math.Max(0,Math.Min(selected,shots.Count-1));
+                validate(null,EventArgs.Empty);
+            };
+            refreshShots(0);
+            message.TextChanged+=validate; area.TextChanged+=validate;
+            preview.Click+=delegate {
+                using (var stream=new MemoryStream(shots[picker.SelectedIndex].Bytes))
+                using (var image=System.Drawing.Image.FromStream(stream))
+                using (var pv=AddonWindow("截图预览",Math.Min(860,Screen.FromControl(dialog).WorkingArea.Width-80),
+                    Math.Min(560,Screen.FromControl(dialog).WorkingArea.Height-100)))
+                {
+                    var close=new Button { Text="关闭",Height=36,Dock=DockStyle.Bottom,DialogResult=DialogResult.Cancel };
+                    pv.Controls.Add(new PictureBox { Image=image,SizeMode=PictureBoxSizeMode.Zoom,Dock=DockStyle.Fill });
+                    pv.Controls.Add(close);
+                    pv.CancelButton=close;
+                    ThemeDialog(pv);
+                    pv.ShowDialog(dialog);
+                }
+            };
+            remove.Click+=delegate {
+                int index=picker.SelectedIndex;
+                status.Text=shots[index].Uploaded?"已从反馈移除。云端原图仍保留，可在图床配额管理中查看。":"已移除本地截图。";
+                shots.RemoveAt(index);
+                refreshShots(index);
+            };
+            message.KeyDown+=delegate(object sender,KeyEventArgs e) {
+                if (!(e.Control && e.KeyCode==Keys.V) || sending) return;
+                bool hasImg=false;
+                try { hasImg=Clipboard.ContainsImage(); } catch { hasImg=false; }
+                if (!hasImg) return;
+                e.SuppressKeyPress=true; e.Handled=true;
+                byte[] pngBytes=null;
+                try
+                {
+                    using (var clipImg=Clipboard.GetImage())
+                    {
+                        if (clipImg==null) return;
+                        using (var bmp=new System.Drawing.Bitmap(clipImg))
+                        using (var ms=new MemoryStream())
+                        {
+                            bmp.Save(ms,System.Drawing.Imaging.ImageFormat.Png);
+                            pngBytes=ms.ToArray();
+                        }
+                    }
+                }
+                catch (Exception ex) { status.Text="读取剪贴板截图失败："+ex.Message; return; }
+                if (pngBytes==null || pngBytes.Length==0) { status.Text="剪贴板截图为空。"; return; }
+                if (pngBytes.Length>ImageHostingService.CF_IMG_MAX_BYTES) { status.Text="单张截图不能超过 10 MB。"; return; }
+                var next=new FeedbackShot(pngBytes);
+                int existing=shots.FindIndex(x=>x.Url==next.Url);
+                if (existing>=0) { picker.SelectedIndex=existing; status.Text="这张截图已添加。"; return; }
+                shots.Add(next);
+                if (FeedbackMessage("",shots,"")==null)
+                {
+                    shots.RemoveAt(shots.Count-1);
+                    status.Text="截图链接已达正文长度上限。";
+                    return;
+                }
+                refreshShots(shots.Count-1);
+                status.Text="截图仅保存在本机内存。请预览并确认没有隐私信息。";
+            };
             string feedbackDraft=null, feedbackReceipt=null;
-            dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e) { if (sending && e.CloseReason==CloseReason.UserClosing) e.Cancel=true; };
+            dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e) {
+                if (sending && e.CloseReason==CloseReason.UserClosing) e.Cancel=true;
+            };
             send.Click+=delegate {
-                string fullMsg=message.Text.Trim();
-                if (chkDiag.Checked)
-                    fullMsg=AppendDiagnosticsToFeedback(fullMsg,BuildFeedbackDiagnostics(Native.LogPath,GetDpiScalePctSafe()),1000);
+                if (sending) return;
+                string fullMsg=FeedbackMessage(message.Text,shots,
+                    chkDiag.Checked?BuildFeedbackDiagnostics(Native.LogPath,GetDpiScalePctSafe()):"");
+                if (fullMsg==null) { status.Text="正文和截图链接合计超过 1000 字，请缩短正文或移除截图。"; return; }
+                int pending=shots.FindAll(x=>!x.Uploaded).Count;
+                if (pending>0 && MessageBox.Show(dialog,
+                    "将上传 "+pending+" 张截图到 RX 图床，再提交反馈。持有直链的人均可查看，请先遮挡隐私信息。\r\n\r\n若反馈提交失败，已上传的图片仍会保留。可在图床配额管理中删除有本机凭证的图片。",
+                    "确认上传并提交",MessageBoxButtons.OKCancel,MessageBoxIcon.Information,
+                    MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
                 string body=FeedbackBody(kind.Text,area.Text.Trim(),fullMsg,contact.Text.Trim());
                 if (feedbackDraft!=body) { feedbackDraft=body; feedbackReceipt=Guid.NewGuid().ToString("N"); }
                 string receipt=feedbackReceipt;
-                sending=true; status.Text="正在提交…";
-                send.Enabled=cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=lnkPreview.Enabled=false;
+                sending=true; status.Text=pending>0?"正在上传截图并提交反馈…":"正在提交…";
+                validate(null,EventArgs.Empty);
+                cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=lnkPreview.Enabled=false;
                 ThreadPool.QueueUserWorkItem(delegate {
                     string error;
-                    try { error=SendFeedback(body,receipt); }
+                    try { error=UploadFeedbackShots(shots,UploadFeedbackShot) ?? SendFeedback(body,receipt); }
                     catch (Exception) { error="未收到提交确认，请稍后重试。"; }
                     SafeBeginInvoke(delegate {
                         if (dialog.IsDisposed) return;
                         sending=false;
                         if (error!=null)
                         {
-                            send.Enabled=cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=lnkPreview.Enabled=true;
+                            cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=lnkPreview.Enabled=true;
+                            refreshShots(picker.SelectedIndex);
                             status.Text=error; return;
                         }
                         MessageBox.Show(dialog,"已收到反馈，感谢你的帮助！","意见反馈"); dialog.Close();

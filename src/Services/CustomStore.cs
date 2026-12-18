@@ -357,6 +357,19 @@ internal sealed class CustomStore
         return true;
     }
 
+    // 云端原图删除后，关联卡片只提交一次，写盘失败时整组保留。
+    internal bool RemoveRxImageCards(string url)
+    {
+        if (!ImageStore.IsValidRxImageUrl(url)) return false;
+        var next = new List<CustomEntry>(entries);
+        int removed = next.RemoveAll(delegate(CustomEntry item) {
+            int kind; string link;
+            return CustomBody.ParseCustomBody(item.Body, out kind, out link)
+                && kind == 2 && string.Equals(link, url, StringComparison.Ordinal);
+        });
+        return removed == 0 || Commit(next);
+    }
+
     internal bool RemoveAt(int index, bool allowUndo = false)
     {
         if (index < 0 || index >= Count) return false;

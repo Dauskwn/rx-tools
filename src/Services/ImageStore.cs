@@ -30,16 +30,28 @@ internal sealed class ImageStore
         return TextFile.AtomicWrite(paths.GetRemoteCachePath(url), delegate(Stream s) { s.Write(raw, 0, raw.Length); });
     }
 
-    // 从上传返回到卡片真正落盘之间的临时凭证。仅允许精确匹配 RX 直链，按 Windows 用户加密。
+    // 从上传返回到卡片真正落盘之间的临时凭证，以及图床配额管理用的长期凭证。仅允许精确匹配 RX 直链，按 Windows 用户加密。
+    const string RxImagePrefix = "https://rx-tools.pages.dev/img/";
+
+    internal static bool IsValidRxImageUrl(string url)
+    {
+        return Regex.IsMatch(url ?? "", @"\Ahttps://rx-tools\.pages\.dev/img/[0-9a-f]{24}\.(gif|png|jpg|webp)\z");
+    }
+
     string PendingPath(string url)
     {
-        if (!Regex.IsMatch(url ?? "", @"\Ahttps://rx-tools\.pages\.dev/img/[0-9a-f]{24}\.(gif|png|jpg|webp)\z")) return null;
+        if (!IsValidRxImageUrl(url)) return null;
         return Path.Combine(paths.Root, "pending-uploads", Path.GetFileName(url) + ".dat");
     }
 
-    internal bool RememberUpload(string url, string token)
+    string SavedTokenPath(string url)
     {
-        string path = PendingPath(url);
+        if (!IsValidRxImageUrl(url)) return null;
+        return Path.Combine(paths.Root, "upload-tokens", Path.GetFileName(url) + ".dat");
+    }
+
+    static bool ProtectTokenFile(string path, string url, string token)
+    {
         if (path == null || !Regex.IsMatch(token ?? "", @"\A[0-9a-f]{32}\z")) return false;
         try
         {
@@ -49,9 +61,8 @@ internal sealed class ImageStore
         catch (CryptographicException) { return false; }
     }
 
-    internal string RecoverUpload(string url)
+    static string UnprotectTokenFile(string path, string url)
     {
-        string path = PendingPath(url);
         if (path == null) return "";
         try
         {
@@ -62,11 +73,67 @@ internal sealed class ImageStore
         catch (Exception) { return ""; }
     }
 
+    internal bool SaveDeleteToken(string url, string token)
+    {
+        return ProtectTokenFile(SavedTokenPath(url), url, token);
+    }
+
+    internal string FindDeleteToken(string url)
+    {
+        string tok = RecoverUpload(url);
+        if (tok.Length > 0) return tok;
+        return UnprotectTokenFile(SavedTokenPath(url), url);
+    }
+
+    internal void ForgetDeleteToken(string url)
+    {
+        foreach (string path in new[] { PendingPath(url), SavedTokenPath(url) })
+        {
+            if (string.IsNullOrEmpty(path)) continue;
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    internal System.Collections.Generic.List<string> ListSavedTokenUrls()
+    {
+        var urls = new System.Collections.Generic.List<string>();
+        string dir = Path.Combine(paths.Root, "upload-tokens");
+        if (!Directory.Exists(dir)) return urls;
+        try
+        {
+            foreach (string file in Directory.GetFiles(dir, "*.dat"))
+            {
+                string name = Path.GetFileNameWithoutExtension(file);
+                string url = RxImagePrefix + name;
+                if (IsValidRxImageUrl(url) && UnprotectTokenFile(file, url).Length > 0)
+                    urls.Add(url);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return urls;
+    }
+
+    internal bool RememberUpload(string url, string token)
+    {
+        bool ok = ProtectTokenFile(PendingPath(url), url, token);
+        if (ok) SaveDeleteToken(url, token);
+        return ok;
+    }
+
+    internal string RecoverUpload(string url)
+    {
+        return UnprotectTokenFile(PendingPath(url), url);
+    }
+
     internal void CompleteUpload(string body)
     {
         int kind; string url;
         if (!CustomBody.ParseCustomBody(body, out kind, out url) || kind != 2) return;
         string token = CustomBody.ExtractCustomDeleteToken(body);
+        if (token.Length > 0 && IsValidRxImageUrl(url)) SaveDeleteToken(url, token);
         if (token.Length == 0 || RecoverUpload(url) != token) return;
         try { File.Delete(PendingPath(url)); }
         catch (IOException) { }

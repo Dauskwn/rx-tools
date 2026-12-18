@@ -11,7 +11,8 @@ public partial class MainForm
 {
     readonly JoinSession joinSession = new JoinSession();
     readonly OcrService ocrService = new OcrService();
-    int ocrBusy;
+    int ocrBusy, baselineBusy;
+    long clearBaseline, nextBaseline;
     string lastOcrRawScene = "";
 
     string SingleJoinTarget()
@@ -186,6 +187,22 @@ public partial class MainForm
         joinSession.TapOcrAt = DateTime.MinValue;
         lastEnter = DateTime.MinValue;
 
+        if (m != 0 && !BuildTargets(m, false)) return;
+        try
+        {
+            if (!joinSession.TryReserveJoin(@"Local\RXToolbox_ActiveJoin"))
+            {
+                toast.ShowText("另一个工具箱正在挤服，请先停止那边的进服任务");
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            Native.LogWarn("join reservation", ex);
+            toast.ShowText("无法确认其他实例的挤服状态，本次未启动");
+            return;
+        }
+
         if (m == 0)
         {
             joinSession.StartTap();
@@ -197,10 +214,9 @@ public partial class MainForm
             return;
         }
 
-        if (!BuildTargets(m, false)) return;
-
         if (m == 3)
         {
+            clearBaseline = nextBaseline = 0;
             joinSession.StartWatch();
             foreach (var watch in lastRoundWatches.Values) watch.ResetQueries();
             if (joinAlerts.Wait) RefreshServerStatusAsync(false);
@@ -271,6 +287,42 @@ public partial class MainForm
         }
     }
 
+    void PollJoinRoster(long now, long freq)
+    {
+        if (now < joinSession.NextRosterTicks) return;
+        string address = joinSession.CurrentAddress;
+        string nickname = joinSession.AttemptName;
+        long attempt = joinSession.AttemptTicks;
+        int generation = joinSession.Generation;
+        joinSession.NextRosterTicks = long.MaxValue;
+        Task.Run(delegate
+        {
+            var result = JoinSession.Roster.Unknown;
+            try { result = ServerQueryService.QueryJoinRoster(address, nickname); }
+            catch (Exception ex) { Native.LogWarn("QueryJoinRoster", ex); }
+            SafeBeginInvoke(delegate
+            {
+                long received = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (!joinSession.Active || !joinSession.Watching || !joinSession.RosterGuard
+                    || generation != joinSession.Generation || attempt != joinSession.AttemptTicks
+                    || address != joinSession.CurrentAddress || received >= joinSession.CooldownUntilTicks) return;
+                joinSession.NextRosterTicks = received + 8L * freq;
+                if (received - now > 6L * freq || nickname != (mySteamName ?? "").Trim())
+                    result = JoinSession.Roster.Unknown;
+                joinSession.ObserveRoster(result, received);
+                Native.Log("slotwatch: roster=" + result + " streak=" + joinSession.RosterHits);
+                joinSession.LastEvent = result == JoinSession.Roster.Loading ? "有玩家可能仍在加载"
+                    : result == JoinSession.Roster.PossibleSelf ? "有匹配昵称，暂停重试"
+                    : result == JoinSession.Roster.NotFull ? "服务器未满，继续观察"
+                    : result == JoinSession.Roster.Unknown ? "名单无法核实，继续观察"
+                    : joinSession.RosterHits == 0 ? "游戏状态待确认"
+                    : "完整满员名单未找到自己 " + joinSession.RosterHits + "/3";
+                UpdateJoinHint();
+                RefreshUi(true);
+            });
+        });
+    }
+
     void TickSlotWatch()
     {
         if (!joinSession.Active || !joinSession.Watching) return;
@@ -279,8 +331,28 @@ public partial class MainForm
 
         if (joinSession.CooldownUntilTicks > 0)
         {
+            if (joinSession.RosterGuard && now < joinSession.CooldownUntilTicks)
+                PollJoinRoster(now, freq);
             if (now >= joinSession.CooldownUntilTicks)
             {
+                if (joinSession.RosterGuard)
+                {
+                    StopActiveJoin("三分钟内未确认进服失败，已停止重试", "slotwatch: roster timeout, stop safely");
+                    return;
+                }
+                if ((joinSession.OcrHoldSend || joinSession.EndOcrChecks < 2 || !joinSession.SawConfirmFail)
+                    && joinSession.AttemptName.Length > 0 && joinSession.AttemptName == (mySteamName ?? "").Trim()
+                    && now < joinSession.AttemptTicks + 180L * freq)
+                {
+                    joinSession.RosterGuard = true;
+                    joinSession.CooldownUntilTicks = joinSession.AttemptTicks + 180L * freq;
+                    joinSession.LastEvent = "识屏未确认，核对目标服名单";
+                    Native.Log("slotwatch: checking roster during uncertain cooldown");
+                    PollJoinRoster(now, freq);
+                    UpdateJoinHint();
+                    RefreshUi(true);
+                    return;
+                }
                 if (joinSession.OcrHoldSend)
                 {
                     if (!joinSession.CooldownExtended)
@@ -288,13 +360,15 @@ public partial class MainForm
                         joinSession.CooldownExtended = true;
                         joinSession.CooldownUntilTicks = now + 20L * freq;
                         joinSession.CooldownUiTicks = now + freq;
-                        joinSession.LastEvent = "检测到正在加载/连接，延迟确认中…";
+                        joinSession.LastEvent = joinSession.HoldText + "，延长观察 20 秒…";
                         Native.Log("slotwatch: holding cooldown +20s during load/connect (scene=" + joinSession.LastOcrScene + ")");
                         UpdateJoinHint();
                         RefreshUi(true);
                         return;
                     }
-                    StopActiveJoin("游戏仍在连接或加载，已停止重试", "slotwatch: still loading after cooldown extension -> stop");
+                    StopActiveJoin(joinSession.OcrBlockedReason == JoinSession.Unresponsive
+                        ? "游戏曾无响应，无法确认进服状态，已停止重试以防重复连接"
+                        : "游戏仍在连接或加载，已停止重试", "slotwatch: protected stop after extension, scene=" + joinSession.LastOcrScene);
                     return;
                 }
                 if (!joinSession.SawConfirmFail && !string.IsNullOrEmpty(joinSession.OcrBlockedReason))
@@ -316,12 +390,8 @@ public partial class MainForm
                         RefreshUi(true);
                         return;
                     }
-                    // 即使超 5 秒兜底，若连最后一次有效检查都没做完且未确认失败，宁可停下也不误踢
-                    if (!joinSession.SawConfirmFail)
-                    {
-                        StopActiveJoin("无法确认连接是否失败，已停止重试。请查看游戏画面。", "slotwatch: end-of-cooldown OCR incomplete -> stop safely");
-                        return;
-                    }
+                    StopActiveJoin("无法确认连接是否失败，已停止重试。请查看游戏画面。", "slotwatch: end-of-cooldown OCR incomplete -> stop safely");
+                    return;
                 }
 
                 joinSession.ResumeWatch();
@@ -408,6 +478,25 @@ public partial class MainForm
         JoinAlerts.Play(paths.Root, joinAlerts.RoundSound, true);
     }
 
+    void SampleJoinBaseline(int generation, long now)
+    {
+        if (slotAfterMode == 0 || now < nextBaseline || Interlocked.CompareExchange(ref baselineBusy,1,0) != 0) return;
+        nextBaseline = now + 5L * System.Diagnostics.Stopwatch.Frequency;
+        long previousAttempt = joinSession.AttemptTicks;
+        Task.Run(delegate
+        {
+            bool clear = false;
+            try { clear = OcrService.CaptureClearBaseline(); }
+            catch (Exception ex) { Native.LogWarn("join baseline",ex); }
+            finally { Interlocked.Exchange(ref baselineBusy,0); }
+            SafeBeginInvoke(delegate
+            {
+                if (generation == joinSession.Generation && joinSession.Watching && joinSession.CooldownUntilTicks == 0
+                    && previousAttempt == joinSession.AttemptTicks) clearBaseline = clear ? now : 0;
+            });
+        });
+    }
+
     void StartSlotWatchRound()
     {
         if (!joinSession.Active || !joinSession.Watching || isClosing) return;
@@ -423,6 +512,7 @@ public partial class MainForm
         int pollMs = JoinSession.SlotPollMsFromIndex(slotPollIdx);
         long freq = System.Diagnostics.Stopwatch.Frequency;
 
+        SampleJoinBaseline(myGen, System.Diagnostics.Stopwatch.GetTimestamp());
         joinSession.Rounds++;
         int bestFree = -1;
         int held = 0, syncing = 0, unknown = 0, overtime = 0;
@@ -592,8 +682,9 @@ public partial class MainForm
         }
         else
         {
-            joinSession.BeginCooldown();
-            TriggerOcrCheckAsync(); // 立即采集本轮基线，不依赖上轮结果
+            joinSession.BeginCooldown(mySteamName, clearBaseline);
+            clearBaseline = nextBaseline = 0;
+            TriggerOcrCheckAsync(true); // 先捕捉短暂的连接进度，再识别弹窗
 
             Native.Log("slotwatch: triggered + 35s cooldown -> " + addr);
             toast.ShowText("已请求连接：" + hitSummary + "（同服保护 30 秒）");
@@ -602,7 +693,7 @@ public partial class MainForm
         }
     }
 
-    void TriggerOcrCheckAsync()
+    void TriggerOcrCheckAsync(bool probeProgress = false)
     {
         if (Interlocked.CompareExchange(ref ocrBusy, 1, 0) != 0) return;
         joinSession.TapOcrAt = DateTime.Now;
@@ -614,7 +705,13 @@ public partial class MainForm
             string lastOcrRaw = "";
             long sample = System.Diagnostics.Stopwatch.GetTimestamp();
             string dialog = "unknown";
-            try { scene = ocrService.OcrScene(out lastOcrRaw, out dialog); }
+            bool sawProgress = false;
+            try
+            {
+                if (probeProgress) sawProgress = OcrService.ProbeConnectProgress(attempt);
+                sample = System.Diagnostics.Stopwatch.GetTimestamp();
+                scene = ocrService.OcrScene(out lastOcrRaw, out dialog);
+            }
             catch (Exception ex) { Native.LogWarn("OcrScene", ex); scene = "fail"; dialog = "unknown"; }
             finally { Interlocked.Exchange(ref ocrBusy, 0); }
 
@@ -622,7 +719,12 @@ public partial class MainForm
             {
                 if (!joinSession.Active || generation != joinSession.Generation || (!joinSession.Watching && chkOcr != null && !chkOcr.Checked)) return;
                 if (joinSession.Watching && (attempt != joinSession.AttemptTicks || joinSession.CooldownUntilTicks == 0)) return;
-                if (scene != joinSession.LastOcrScene) { joinSession.LastOcrScene = scene; Native.Log("enter-mode: ocr scene=" + scene); }
+                if (sawProgress && joinSession.Watching)
+                {
+                    joinSession.ObserveDialog("clear", sample);
+                    Native.Log("slotwatch: observed connection progress before OCR");
+                }
+                if (scene != joinSession.LastOcrScene) { joinSession.LastOcrScene = scene; Native.Log("enter-mode: ocr scene=" + scene + " dialog=" + dialog); }
                 if (scene != lastOcrRawScene && Environment.GetEnvironmentVariable("RX_OCR_DUMP") == "1")
                 {
                     lastOcrRawScene = scene;
@@ -630,8 +732,27 @@ public partial class MainForm
                     if (dump.Length > 300) dump = dump.Substring(0, 300);
                     Native.Log("ocr dump [" + scene + "] " + dump);
                 }
-                if (joinSession.Watching && joinSession.CooldownUntilTicks > 0 && joinSession.SlotWatchCooldownRemainSec() <= 6)
-                    joinSession.EndOcrChecks++;
+                if (joinSession.Watching)
+                {
+                    if (joinSession.RecordScene(scene, sample, dialog))
+                    {
+                        StopActiveJoin("GMod 持续无响应，推测正在进服，已停止重试",
+                            "slotwatch: consecutive hung frames, probable loading -> stop retry");
+                        return;
+                    }
+                    if (scene != "fail") joinSession.TapOcrFail = 0;
+                    if (scene == "nogame") joinSession.OcrBlockedReason = "未找到游戏窗口";
+                }
+
+                if (joinSession.Watching && scene == "modal_blocked")
+                {
+                    joinSession.OcrHoldSend = true;
+                    joinSession.SawConfirmFail = false;
+                    if (joinSession.ObserveDialog(dialog, sample))
+                        StopActiveJoin("已停止重试：" + dialog.Substring("blocked:".Length),
+                            "slotwatch: confirmed " + dialog);
+                    return;
+                }
 
                 if (scene == "loading_plugin")
                 {
@@ -653,7 +774,7 @@ public partial class MainForm
                     StopActiveJoin("检测到插件加载画面，已停止重试", "enter-mode: ocr 加载插件 x2 -> joined, stop");
                     return;
                 }
-                if (scene == "loading" || scene == "connecting" || (joinSession.Watching && scene == "hung"))
+                if (scene == "loading" || scene == "connecting")
                 {
                     if (joinSession.Watching) joinSession.ObserveDialog(dialog, sample);
                     joinSession.OcrLoadingHits = 0;
@@ -662,7 +783,6 @@ public partial class MainForm
                         joinSession.OcrHoldSend = true;
                         joinSession.OcrBlockedReason = "";
                         joinSession.SawConfirmFail = false;
-                        Native.Log("slotwatch: ocr hold cooldown (" + scene + ")");
                     }
                     else
                     {
@@ -673,20 +793,29 @@ public partial class MainForm
                     return;
                 }
                 joinSession.OcrLoadingHits = 0;
-                joinSession.OcrHoldSend = false;
-
-                if (joinSession.Watching && joinSession.ObserveDialog(dialog, sample))
+                // 第三次名单确认后再取一帧，避免抢在正在处理的加载画面之前恢复。
+                bool rosterRetry = joinSession.Watching && joinSession.ConfirmRosterRetry(sample)
+                    && joinSession.AttemptName == (mySteamName ?? "").Trim();
+                if (rosterRetry || (joinSession.Watching && joinSession.ObserveDialog(dialog, sample)))
                 {
                     joinSession.ResumeWatch();
-                    joinSession.LastEvent = dialog == "failed" ? "连接失败，恢复监测服务器状态" : "已确认满员，恢复监测（同服保护 30 秒）";
-                    Native.Log("slotwatch: fresh " + dialog + " dialog confirmed twice, resume polling");
+                    joinSession.LastEvent = rosterRetry ? "连续三次满员且未找到自己，恢复等待空位"
+                        : dialog == "restart" ? "服务器提示重启，继续监测空位"
+                        : dialog == "disconnect" ? "连接已断开，继续监测空位"
+                        : dialog == "failed" ? "连接失败，恢复监测服务器状态" : "已确认满员，恢复监测（同服保护 30 秒）";
+                    toast.ShowText(joinSession.LastEvent);
+                    Native.Log(rosterRetry ? "slotwatch: roster confirmed, resume polling"
+                        : "slotwatch: fresh " + dialog + " dialog confirmed twice, resume polling");
                     RefreshActiveTargetRowHighlight();
                     UpdateJoinHint();
                     RefreshUi(true);
                     return;
                 }
 
-                if (joinSession.Watching && (scene == "modal_full" || scene == "modal_failed" || scene == "menu" || scene == "list"))
+                // 先交给双帧确认，单帧弹窗及空白帧都不能解除已有保护。
+                if (joinSession.HoldUncertain(scene)) return;
+                joinSession.OcrHoldSend = false;
+                if (joinSession.Watching && (JoinSession.IsRetryDialog(dialog) || scene == "menu" || scene == "list"))
                 {
                     joinSession.SawConfirmFail = true;
                     joinSession.OcrBlockedReason = "";
@@ -702,7 +831,7 @@ public partial class MainForm
                     return;
                 }
 
-                // menu / list / console / modal_full / other 一律视为"还没进服"，什么都不做
+                // 识别失败不能当作连接失败。
                 if (scene == "fail")
                 {
                     joinSession.TapOcrFail++;
@@ -712,6 +841,11 @@ public partial class MainForm
                         joinSession.TapOcrFail = 0;
                         if (joinSession.Watching)
                         {
+                            if (joinSession.AttemptName.Length > 0)
+                            {
+                                joinSession.OcrBlockedReason = "暂时无法识别画面";
+                                return;
+                            }
                             StopActiveJoin("连续三次无法识别游戏画面，已停止重试。请查看游戏窗口。", "slotwatch: ocr unavailable -> stop safely");
                             return;
                         }
@@ -726,8 +860,15 @@ public partial class MainForm
         });
     }
 
+    Action pasteCompleted;
     void TickActiveJoin()
     {
+        Action complete=Interlocked.Exchange(ref pasteCompleted,null);
+        if (complete!=null)
+        {
+            Interlocked.Exchange(ref pasteBusy,0);
+            complete();
+        }
         if (joinSession.Active)
         {
             if (joinSession.Watching)
@@ -736,9 +877,8 @@ public partial class MainForm
                 // 选用“失败后重试”进入 35 秒冷却时强制启用后台识屏防误踢，不依赖古法模式的独立勾选框
                 if (joinSession.CooldownUntilTicks > 0)
                 {
-                    int cdRem = joinSession.SlotWatchCooldownRemainSec();
-                    double ocrInt = (cdRem <= 6 && joinSession.EndOcrChecks < 2) ? 1.5 : 2.0;
-                    if ((DateTime.Now - joinSession.TapOcrAt).TotalSeconds >= ocrInt)
+                    int interval = joinSession.WatchOcrIntervalMs(System.Diagnostics.Stopwatch.GetTimestamp());
+                    if ((DateTime.Now - joinSession.TapOcrAt).TotalMilliseconds >= interval)
                         TriggerOcrCheckAsync();
                 }
             }
@@ -769,7 +909,7 @@ public partial class MainForm
                 string fg = Native.ForegroundProcess();
                 if (Array.IndexOf(GameProcs, fg) >= 0 && game == Native.GetForegroundWindow())
                 {
-                    string addr2 = joinSession.NextTarget();
+                    string addr2 = joinSession.PeekTarget();
                     if (addr2.Length > 0)
                     {
                         lastEnter = DateTime.Now;
@@ -779,21 +919,32 @@ public partial class MainForm
                             string command = "connect " + addr2;
                             if (PrepareJoinPaste(command))
                             {
+                                int version=joinSession.TargetVersion;
                                 uint sequence = lastPasteSequence;
-                                sent++;
-                                Native.Log("paste: connect " + addr2);
-                                RefreshActiveTargetRowHighlight();
                                 ThreadPool.QueueUserWorkItem(delegate
                                 {
+                                    bool queued=false;
                                     try
                                     {
                                         if (!joinSession.CanSend(generation, game, Native.GetForegroundWindow()) || Native.GetClipboardSequenceNumber() != sequence) return;
                                         Native.PressCtrlV();
                                         Thread.Sleep(24);
-                                        if (joinSession.CanSend(generation, game, Native.GetForegroundWindow()) && Native.GetClipboardSequenceNumber() == sequence) Native.PressEnter();
+                                        if (!joinSession.CanSend(generation, game, Native.GetForegroundWindow()) || Native.GetClipboardSequenceNumber()!=sequence) return;
+                                        Native.PressEnter();
+                                        // 由下一次 UI Tick 提交轮询位置，取消或更换目标后丢弃旧结果。
+                                        Action commit=new Action(delegate
+                                        {
+                                            if (generation!=joinSession.Generation || version!=joinSession.TargetVersion || !joinSession.Typing) return;
+                                            joinSession.NextTarget();
+                                            sent++;
+                                            Native.Log("paste: connect "+addr2);
+                                            RefreshActiveTargetRowHighlight();
+                                        });
+                                        queued=true;
+                                        Interlocked.Exchange(ref pasteCompleted,commit);
                                     }
                                     catch { }
-                                    finally { Interlocked.Exchange(ref pasteBusy, 0); }
+                                    finally { if (!queued) Interlocked.Exchange(ref pasteBusy, 0); }
                                 });
                             }
                             else

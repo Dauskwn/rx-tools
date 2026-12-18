@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("RX 工具箱")]
 [assembly: AssemblyDescription("GMod 挤服助手 + 屏幕准星 + 对局倒计时 + 自定义常用文本")]
 [assembly: AssemblyCompany("RXToolbox")]
-[assembly: AssemblyVersion("1.9.5.0")]
-[assembly: AssemblyFileVersion("1.9.5.0")]
+[assembly: AssemblyVersion("1.9.6.0")]
+[assembly: AssemblyFileVersion("1.9.6.0")]
 
 static class Program
 {
@@ -173,6 +173,11 @@ static class Program
             return;
         }
         string[] args = Environment.GetCommandLineArgs();
+        if (args.Length > 1 && args[1] == "--rx-filter")
+        {
+            Environment.ExitCode = GameFilter.Run(args);
+            return;
+        }
         int selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
         int afterUpdatePid = ParseAfterUpdatePid(args);
         g_migratedFrom = ParseMigratedFromArg(args);

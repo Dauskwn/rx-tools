@@ -60,6 +60,9 @@ if ($isAdmin) {
 # 自定义页内置静态图样例（管理版与玩家版共用，约 23 KB）
 $imgSampleStatic = Join-Path $root "img\sample_qucusi.jpg"
 $args0 += "/resource:$(Join-Path $root 'img\rxsend-logo.png'),rxsend-logo.png"
+foreach ($shot in 'room3-off','room3-nvrestored','lamp3-off','lamp3-nv') {
+    $args0 += "/resource:$(Join-Path $root "img\filter-$shot.jpg"),filter-$shot.jpg"
+}
 foreach ($sound in 'gura-a','mc-levelup','steel-pipe') {
     $args0 += "/resource:$(Join-Path $root "sfx\$sound.wav"),$sound.wav"
 }

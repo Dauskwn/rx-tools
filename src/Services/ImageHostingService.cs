@@ -133,8 +133,127 @@ internal static class ImageHostingService
 
     internal const string CF_IMG_UPLOAD_API = "https://rx-tools.pages.dev/api/img/upload";
     internal const string CF_IMG_DELETE_API = "https://rx-tools.pages.dev/api/img/delete";
+    internal const string CF_IMG_QUOTA_API = "https://rx-tools.pages.dev/api/img/quota";
     internal const int PICUI_GUEST_MAX_BYTES = 2 * 1024 * 1024;
     internal const int CF_IMG_MAX_BYTES = 10 * 1024 * 1024;
+
+    internal sealed class CfImageQuotaItem
+    {
+        internal string Fingerprint;
+        internal long SizeBytes;
+        internal string Timestamp;
+    }
+
+    internal sealed class CfImageQuotaInfo
+    {
+        internal long IpUsedBytes;
+        internal long IpQuotaBytes;
+        internal int Count;
+        internal string LastTimestamp;
+        internal readonly List<CfImageQuotaItem> Recent = new List<CfImageQuotaItem>();
+    }
+
+    internal static string ImageQuotaFingerprint(string url)
+    {
+        if (!ImageStore.IsValidRxImageUrl(url)) return "";
+        byte[] key = Encoding.UTF8.GetBytes("img/" + Path.GetFileName(url));
+        using (var hash = System.Security.Cryptography.SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(key)).Replace("-", "").ToLowerInvariant();
+    }
+
+    internal static CfImageQuotaInfo ParseCfImageQuotaResult(string json, out string errorMsg)
+    {
+        errorMsg = "";
+        if (string.IsNullOrEmpty(json))
+        {
+            errorMsg = "RX 图床返回空响应";
+            return null;
+        }
+        string trimmed = json.Trim();
+        Dictionary<string, object> root = null;
+        try { root = MiniJson.Parse(trimmed) as Dictionary<string, object>; }
+        catch (FormatException) { root = null; }
+        if (root == null)
+        {
+            errorMsg = "RX 图床配额响应格式异常";
+            return null;
+        }
+        object okVal;
+        if (!root.TryGetValue("ok", out okVal) || !true.Equals(okVal))
+        {
+            string err = MiniJson.JsonDictStr(root, "error").Trim();
+            errorMsg = !string.IsNullOrEmpty(err) ? err : "查询配额失败";
+            return null;
+        }
+        var info = new CfImageQuotaInfo();
+        info.IpUsedBytes = Math.Max(0L, MiniJson.JsonDictLong(root, "ipUsedBytes", 0L));
+        info.IpQuotaBytes = Math.Max(0L, MiniJson.JsonDictLong(root, "ipQuotaBytes", 100L * 1024L * 1024L));
+        info.Count = Math.Max(0, MiniJson.JsonDictInt(root, "count", 0));
+        info.LastTimestamp = MiniJson.JsonDictStr(root, "last").Trim();
+
+        object recObj;
+        var recList = root.TryGetValue("recent", out recObj) ? (recObj as List<object>) : null;
+        if (recList != null)
+        {
+            for (int i = 0; i < recList.Count; i++)
+            {
+                var item = recList[i] as Dictionary<string, object>;
+                if (item == null) continue;
+                string fingerprint = MiniJson.JsonDictStr(item, "fingerprint");
+                if (!Regex.IsMatch(fingerprint ?? "", @"\A[0-9a-f]{64}\z")) continue;
+                var entry = new CfImageQuotaItem();
+                entry.Fingerprint = fingerprint;
+                entry.SizeBytes = Math.Max(0L, MiniJson.JsonDictLong(item, "size", 0L));
+                entry.Timestamp = MiniJson.JsonDictStr(item, "ts").Trim();
+                info.Recent.Add(entry);
+            }
+        }
+        return info;
+    }
+
+    internal static CfImageQuotaInfo FetchCfImageQuota(out string errorMsg)
+    {
+        errorMsg = "";
+        string respText = "";
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            bool useProxy = attempt == 0;
+            try
+            {
+                var req = MainForm.CreateHttpRequest(CF_IMG_QUOTA_API, 15000, "RXToolbox/" + AppInfo.APP_VERSION_NUM, useProxy);
+                req.AllowAutoRedirect = false;
+                req.Method = "GET";
+                req.Accept = "application/json";
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                    respText = HttpResponseReader.ReadResponseTextBounded(resp, 262144);
+                return ParseCfImageQuotaResult(respText, out errorMsg);
+            }
+            catch (WebException wex)
+            {
+                if (wex.Response != null)
+                {
+                    try
+                    {
+                        using (var er = wex.Response)
+                            respText = HttpResponseReader.ReadResponseTextBounded(er, 65536);
+                    }
+                    catch { }
+                    string srvErr = MiniJson.JsonField(respText, "error");
+                    errorMsg = !string.IsNullOrEmpty(srvErr) ? srvErr : ("网络请求失败：" + wex.Message);
+                    return null;
+                }
+                if (useProxy) continue;
+                errorMsg = "网络请求失败：" + wex.Message;
+                return null;
+            }
+            catch (Exception ex)
+            {
+                errorMsg = "查询失败：" + ex.Message;
+                return null;
+            }
+        }
+        return null;
+    }
 
     internal static string ParseCfImageUploadResult(
         string json,

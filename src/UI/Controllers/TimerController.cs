@@ -331,7 +331,7 @@ public partial class MainForm
             toast.ShowText("自动倒计时模式下时间由状态站实时同步");
             return;
         }
-        if (!countdown.Seek(targetSec, DateTime.Now)) return;
+        if (!countdown.Seek(targetSec, TimerService.Now)) return;
         if (countdown.RemainingSeconds == 0) timerFlashDim = false;
 
         EvaluateCurrentTimeline();
@@ -368,7 +368,7 @@ public partial class MainForm
             toast.ShowText("请先设置大于 0 秒的倒计时时长");
             return;
         }
-        countdown.Reset(true, DateTime.Now);
+        countdown.Reset(true, TimerService.Now);
         timerFlashDim = false;
 
         EvaluateCurrentTimeline();
@@ -390,7 +390,7 @@ public partial class MainForm
     void PauseOrResumeCountdown()
     {
         if (!countdown.Running) return;
-        countdown.TogglePause(DateTime.Now);
+        countdown.TogglePause(TimerService.Now);
         if (countdown.Paused) timerFlashDim = false;
 
         EvaluateCurrentTimeline();
@@ -510,7 +510,7 @@ public partial class MainForm
         SyncCurrentNodesToActivePreset();
         if (!countdown.Running)
         {
-            countdown.Reset(false, DateTime.Now);
+            countdown.Reset(false, TimerService.Now);
 
             timerFlashDim = false;
             EvaluateCurrentTimeline();
@@ -525,7 +525,7 @@ public partial class MainForm
     {
         if (!timerAutoSync && countdown.Running && !countdown.Paused)
         {
-            bool secChanged = countdown.Advance(DateTime.Now);
+            bool secChanged = countdown.Advance(TimerService.Now);
             if (!countdown.Running)
             {
                 timerFlashDim = false;
@@ -545,7 +545,7 @@ public partial class MainForm
                 float wantPulse = 1.0f;
                 if (timerActiveFlash > 0)
                 {
-                    wantPulse = TimerService.Pulse(timerActiveFlash, countdown.StartedAt, DateTime.Now);
+                    wantPulse = TimerService.Pulse(timerActiveFlash, countdown.StartedAt, TimerService.Now);
 
                     wantDim = (wantPulse < 0.55f);
                 }

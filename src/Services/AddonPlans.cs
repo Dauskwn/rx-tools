@@ -259,8 +259,7 @@ internal sealed partial class AddonLibrary
                 foreach (string name in ReadSmall(PlanStars,32768).Split('\n'))
                     if (ValidName(name)) book.Favorites.Add(name);
             }
-            catch (IOException ex) { Native.LogWarn("AddonFavorites",ex); }
-            catch (UnauthorizedAccessException ex) { Native.LogWarn("AddonFavorites",ex); }
+            catch (Exception ex) { throw new IOException("收藏读取失败，请解除文件占用后重试。",ex); }
         }
         if (!File.Exists(PlanFile))
         {
@@ -315,9 +314,16 @@ internal sealed partial class AddonLibrary
             string rev=Guid.NewGuid().ToString("N");
             string encoded=Encode(book,rev);
             book.Favorites.IntersectWith(book.All.Select(p=>p.Name));
-            if ((book.Favorites.Count>0 || File.Exists(PlanStars)) && !TextFile.AtomicWriteText(PlanStars,String.Join("\n",book.Favorites)))
+            byte[] previousStars=File.Exists(PlanStars) ? File.ReadAllBytes(PlanStars) : null;
+            if ((book.Favorites.Count>0 || previousStars!=null) && !TextFile.AtomicWriteText(PlanStars,String.Join("\n",book.Favorites)))
                 throw new IOException("无法保存收藏记录。");
-            if (!TextFile.AtomicWriteText(PlanFile,encoded)) throw new IOException("保存方案失败。");
+            if (!TextFile.AtomicWriteText(PlanFile,encoded))
+            {
+                if (previousStars==null) File.Delete(PlanStars);
+                else if (!TextFile.AtomicWrite(PlanStars,delegate(Stream s){ s.Write(previousStars,0,previousStars.Length); }))
+                    throw new IOException("保存方案失败，收藏恢复失败，请刷新核对。");
+                throw new IOException("保存方案失败。");
+            }
             book.Revision=rev;
         }
     }

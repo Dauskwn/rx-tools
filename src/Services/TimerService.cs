@@ -2,6 +2,9 @@ using System;
 
 internal sealed class TimerService
 {
+    // 用单调计时源驱动手动计时，避免系统校时影响剩余秒数。
+    static readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+    internal static DateTime Now { get { return DateTime.MinValue.AddDays(1).Add(elapsed.Elapsed); } }
     internal bool Running { get; private set; }
     internal bool Paused { get; private set; }
     internal int TotalSeconds = 1080, RemainingSeconds = 1080;
@@ -32,7 +35,7 @@ internal sealed class TimerService
     {
         if (!Running || Paused) return false;
         int before = RemainingSeconds;
-        RemainingSeconds = Math.Max(0, (int)Math.Ceiling((endAt - now).TotalSeconds));
+        RemainingSeconds = Math.Min(TotalSeconds, Math.Max(0, (int)Math.Ceiling((endAt - now).TotalSeconds)));
         if (RemainingSeconds == 0) Stop();
         return before != RemainingSeconds;
     }

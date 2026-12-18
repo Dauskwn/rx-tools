@@ -2,7 +2,7 @@
 
 ## 代码约束
 
-本项目刻意保持「单文件 + 零依赖」，请在这些前提下改动：
+源码按功能拆分在 `src/`，入口为 `build/program.cs`。两版各生成一个独立 exe，不引入第三方运行时库。新增管理版专属模块时，检查 `build/build.ps1` 的排除清单和 `ADMIN_EDITION` 条件编译。
 
 ```
 语言      C# 5（不能使用字符串插值、?.、nameof、表达式体成员等 C# 6+ 语法）
@@ -27,4 +27,4 @@ fix(模块): 简述
 chore: 简述
 ```
 
-改版本号用 `pwsh -File build\bump-version.ps1 1.4`，会同时更新三处，不要手改。
+在 `dev` 开发，代码改动后运行 `pwsh -File build\verify.ps1` 验收两版。按版别独立升版，见[发布流程](docs/运维备忘-线上发布.md)。

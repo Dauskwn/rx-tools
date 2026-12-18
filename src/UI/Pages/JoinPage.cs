@@ -310,7 +310,7 @@ public partial class MainForm
         cmbSlotPollSec = new ThemedComboBox();
         cmbSlotPollSec.DropDownStyle = ComboBoxStyle.DropDownList;
         cmbSlotPollSec.Items.AddRange(new object[] { "1 秒", "2 秒", "3 秒", "0.5 秒" });
-        cmbSlotPollSec.SelectedIndex = 0;
+        cmbSlotPollSec.SelectedIndex = slotPollIdx;
         cmbSlotPollSec.SetBounds(330, 4, 74, 26);
         cmbSlotPollSec.SelectedIndexChanged += delegate
         {
@@ -345,10 +345,10 @@ public partial class MainForm
             RefreshUi(true);
         };
         pnlSlotOpts.Controls.Add(cmbSlotAfter);
-        tipGuide.SetToolTip(cmbSlotAfter, "停止监测：只发送一次连接请求。失败后重试：识别游戏画面，确认未进服后等待冷却结束，再查找空位。");
+        tipGuide.SetToolTip(cmbSlotAfter, "停止监测：只发送一次连接请求。失败后重试：优先识别游戏画面。若已填写准确的游戏昵称，识别不清时最多观察至连接后 3 分钟。连续三次满员、名单完整、无人加载且未找到自己，才恢复空位监测。");
 
         lblSlotMethod = new Label();
-        lblSlotMethod.Text = "GMod 可在后台运行。选择「失败后重试」时，请不要最小化游戏窗口，以便识别加载画面。";
+        lblSlotMethod.Text = "不要最小化 GMod。使用「失败后重试」前，请在设置中核对「我的游戏昵称」。";
         lblSlotMethod.UseMnemonic = false;
         lblSlotMethod.AutoEllipsis = true;
         lblSlotMethod.Font = TrackFont("Microsoft YaHei UI", 8.8f, FontStyle.Bold);

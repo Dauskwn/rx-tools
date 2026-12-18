@@ -246,12 +246,20 @@ internal static class ServerQueryService
 
     internal static List<string> ParseA2SPlayerNames(byte[] resp)
     {
+        return ReadPlayerNames(resp, false);
+    }
+
+    // 普通列表允许显示部分结果。自动重试必须逐条核对，包括空名和尾部长度。
+    internal static List<string> ReadPlayerNames(byte[] resp, bool strict)
+    {
         var list = new List<string>();
         if (resp == null || resp.Length < 6 || !IsSimpleHeader(resp, 0x44)) return list;
         int declared = resp[5];
+        int records = 0;
         int p = 6;
         while (p < resp.Length && list.Count < declared + 16)
         {
+            records++;
             p++; // skip player chunk index
             if (p >= resp.Length) break;
             int nStart = p;
@@ -261,10 +269,25 @@ internal static class ServerQueryService
             p++; // skip NUL
             if (p + 8 > resp.Length) break;
             p += 8; // skip score + duration
-            if (!string.IsNullOrWhiteSpace(name)) list.Add(name);
+            if (strict || !string.IsNullOrWhiteSpace(name)) list.Add(name);
         }
+        if (strict && (records != declared || list.Count != declared || p != resp.Length)) list.Clear();
         return list;
     }
+
+    internal static JoinSession.Roster QueryJoinRoster(string address, string nickname)
+    {
+        string host, title;
+        int port, players, capacity, ping;
+        byte[] payload;
+        if (!ServerListService.ParseHostPort(address, out host, out port)
+            || !A2SQuery(host, port, 1500, out title, out players, out capacity)
+            || capacity <= 0 || players < 0 || players > capacity) return JoinSession.Roster.Unknown;
+        if (players < capacity) return JoinSession.Roster.NotFull;
+        if (!A2SPlayersRawQuery(host, port, 1500, out payload, out ping)) return JoinSession.Roster.Unknown;
+        return JoinSession.CheckRoster(nickname, players, capacity, ReadPlayerNames(payload, true));
+    }
+
 
     internal static bool A2SQueryPlayerNames(string host, int port, int timeoutMs, out List<string> names)
     {

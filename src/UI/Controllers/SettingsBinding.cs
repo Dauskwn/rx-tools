@@ -15,7 +15,9 @@ public partial class MainForm
         bool migratedTimerPreset = false;
         try
         {
-            if (string.IsNullOrEmpty(paths.Settings) || !File.Exists(paths.Settings)) return false;
+            if (string.IsNullOrEmpty(paths.Settings)) return false;
+            try { File.GetAttributes(paths.Settings); }
+            catch (FileNotFoundException) { return false; }
             suppressSettingsSave = true;
             suppressTimerCtrl = true;
             closeToTrayOn = false;
@@ -46,10 +48,21 @@ public partial class MainForm
             int loadedPresetIdx = activePresetIdx;
             int legacyWarnSec = -1;
             List<TimerChainNode> loadedCustomNodes = null;
+            filterSettings = new FilterSettings();
+            filterHudEnabled = filterHudFitEnabled = false;
+            filterKeys = DefaultFilterKeys();
+            filterPaused = false;
+            filterError = "";
+            ReleaseFilterKeys();
+            StopFilter(false);
             foreach (var entry in SettingsStore.Read(paths.Settings))
             {
                 string k = entry.Key;
                 string v = entry.Value;
+                if (k == "FilterV1") { filterSettings = FilterSettings.Decode(v,forStorage:true); continue; }
+                if (k == "FilterHudFit") { filterHudFitEnabled = v == "1"; continue; }
+                if (k == "FilterHud") { filterHudEnabled = v == "1"; continue; }
+                if (k == "FilterKeys") { filterKeys = ReadFilterKeys(v); continue; }
                 if (k == "HotkeysGameOnly") { hotkeysGameOnly = v == "1"; continue; }
                 if (k == "CrossDetails") { overlay.Details = CrossDetails.Decode(v); continue; }
                 if ((k.StartsWith("LastRound") || k.StartsWith("Join")) && joinAlerts.Read(k, v)) continue;
@@ -391,8 +404,9 @@ public partial class MainForm
             if (RefreshCardView != null) RefreshCardView();
             RefreshMacroListUi();
         }
-        catch (Exception ex) { Native.Log("settings load: " + ex.Message); return false; }
+        catch (Exception ex) { settingsReloadFailed = true; Native.Log("settings load: " + ex.Message); return false; }
         finally { suppressTimerCtrl = false; suppressSettingsSave = false; }
+        SyncFilterPage();
         if (migratedTimerPreset) SaveSettings();
         return true;
     }
@@ -425,6 +439,10 @@ public partial class MainForm
         try
         {
             var ini = new SettingsStore();
+            ini.Set("FilterV1", filterSettings.Encode(forStorage:true));
+            ini.Set("FilterHudFit",filterHudFitEnabled ? 1 : 0);
+            ini.Set("FilterHud",filterHudEnabled ? 1 : 0);
+            ini.Set("FilterKeys", string.Join(",", filterKeys));
             ini.Set("StyleIndex", overlay.StyleIndex);
             ini.Set("CrossRgb", overlay.CustomRgb);
             CrossDetails details = overlay.Details;

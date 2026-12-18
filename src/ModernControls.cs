@@ -296,6 +296,14 @@ public class NavRail : Control
         }
     }
 
+    void DrawRailDivider(Graphics g,int left,int y)
+    {
+        int right=ClientSize.Width-12;
+        if(right-left<12) return;
+        using(var pen=new Pen(ThemePalette.Border,1f))
+            g.DrawLine(pen,left,y,right,y);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
@@ -326,6 +334,7 @@ public class NavRail : Control
         // 绘制顶部各分组及项
         GraphicsState clip=g.Save();
         g.SetClip(viewport,CombineMode.Intersect);
+        bool inFooter=false;
         string lastGroup = null;
         for (int i = 0; i < Items.Count; i++)
         {
@@ -333,21 +342,29 @@ public class NavRail : Control
             if (!it.Visible) continue;
             Rectangle rc = itemRects[i];
             if (rc.IsEmpty) continue;
-            if (it.Group=="BOTTOM") { g.Restore(clip); clip=g.Save(); }
+            if (it.Group=="BOTTOM" && !inFooter)
+            {
+                g.Restore(clip);
+                clip=g.Save();
+                inFooter=true;
+                // 只在固定区的第一项上方画线，滚动时保持原位。
+                DrawRailDivider(g,12,rc.Top-3);
+            }
 
             if (it.Group != "BOTTOM" && !string.IsNullOrEmpty(it.Group) && it.Group != lastGroup)
             {
                 if (!iconsOnly && curGroupH >= 15)
                 {
-                    Rectangle gr = new Rectangle(14, rc.Y - curGroupH + 3, w - 24, curGroupH - 3);
+                    Rectangle gr = new Rectangle(14, rc.Y - curGroupH, w - 26, curGroupH);
+                    int titleWidth=TextRenderer.MeasureText(g,it.Group,fGroup).Width;
+                    DrawRailDivider(g,gr.Left+titleWidth+5,gr.Top+gr.Height/2);
                     TextRenderer.DrawText(g, it.Group, fGroup, gr, ThemePalette.TextMuted,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping);
                 }
                 else if (lastGroup != null)
                 {
                     int sepY = rc.Y - Math.Max(3, curCollapsedGroupGap / 2 + 1);
-                    using (var gp = new Pen(ThemePalette.BorderSubtle, 1f))
-                        g.DrawLine(gp, 12, sepY, w - 12, sepY);
+                    DrawRailDivider(g,12,sepY);
                 }
                 lastGroup = it.Group;
             }
@@ -419,8 +436,7 @@ public class NavRail : Control
         // 底部分割线 + 折叠切换按钮
         if (!toggleRect.IsEmpty)
         {
-            using (var sep = new Pen(ThemePalette.BorderSubtle, 1f))
-                g.DrawLine(sep, 10, toggleRect.Y - 4, w - 10, toggleRect.Y - 4);
+            DrawRailDivider(g,12,toggleRect.Y-4);
             if (hoverToggle)
             {
                 using (var hb = new SolidBrush(ThemePalette.Hover))

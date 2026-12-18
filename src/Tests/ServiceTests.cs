@@ -8,6 +8,326 @@ internal static class ServiceTests
 {
     internal static void Run(Action<string, bool, string> check, string tmpDir)
     {
+        var filters = new FilterSettings { Enabled=true, Selected=2 };
+        filters.Current[3]=-20;
+        var decodedFilter=FilterSettings.Decode(filters.Encode());
+        check("滤镜预设保存、越界拒绝", decodedFilter.Enabled && decodedFilter.Selected==2
+            && decodedFilter.Current[3]==-20 && !FilterSettings.Decode(filters.Encode().Replace("-20","-30")).Enabled, "");
+        float[] grayFilter=GameFilter.Matrix(new int[]{0,100,0,0});
+        float[] normalFilter=GameFilter.Matrix(new int[]{100,100,0,0});
+        check("滤镜灰度与原色矩阵", grayFilter[0]==grayFilter[1] && grayFilter[1]==grayFilter[2]
+            && normalFilter[0]==1 && normalFilter[6]==1 && normalFilter[12]==1 && normalFilter[20]==0, "");
+        check("滤镜仅恢复自己的效果", GameFilter.MayRestore(grayFilter,grayFilter)
+            && !GameFilter.MayRestore(normalFilter,normalFilter) && !GameFilter.MayRestore(null,grayFilter)
+            && !GameFilter.MayRestore(GameFilter.Matrix(filters.Current),grayFilter), "");
+        var legacyFilter=FilterSettings.Decode("1,1,145,100,0,0,117,94,8,-4,120,108,2,-10,115,102,0,12");
+        check("滤镜旧默认值升级，手调参数保持静态",legacyFilter.Enabled && legacyFilter.Selected==1
+            && legacyFilter.Values[0][4]==65 && legacyFilter.Values[3][4]==35
+            && string.Join(",",legacyFilter.Current)=="117,94,8,-4,0"
+            && FilterSettings.Decode(legacyFilter.Encode()).Encode()==legacyFilter.Encode(),"");
+        check("动态滤镜越界和缺列拒绝",!FilterSettings.Decode(filters.Encode().Replace(",65,",",101,")).Enabled
+            && !FilterSettings.Decode(filters.Encode()+",0").Enabled,"");
+        var oldNight=FilterSettings.Decode("1,0,120,96,2,0,65,114,90,5,0,100,106,92,4,0,0,112,98,1,0,35");
+        var tunedNight=FilterSettings.Decode("1,1,120,96,2,0,64,114,90,6,0,100,106,92,4,0,0,112,98,1,0,35");
+        check("两档暗景仅迁移旧默认值，逐档保留手调参数",
+            oldNight.Encode()==new FilterSettings{Enabled=true,Automatic=false}.Encode()
+            && string.Join(",",tunedNight.Values[0])=="120,96,2,0,64"
+            && string.Join(",",tunedNight.Current)=="114,90,6,0,100","");
+        using(var mask=GameFilter.HudMask(1f))
+        using(var halfMask=GameFilter.HudMask(0.5f))
+        {
+            check("HUD 保护覆盖三行和图标，保留行间背景",
+                mask.GetPixel(22,28).A==255 && mask.GetPixel(130,78).A==255 &&
+                mask.GetPixel(160,128).A==255 && mask.GetPixel(130,53).A==0 &&
+                mask.GetPixel(250,78).A==0 && mask.GetPixel(58,78).A>0 &&
+                mask.GetPixel(58,78).A<255 && halfMask.GetPixel(65,39).A==255,"");
+        }
+        System.Drawing.Point anchor;
+        var monitor=new System.Drawing.Rectangle(0,0,2560,1440);
+        var window=new System.Drawing.Rectangle(130,70,1920,1080);
+        float ratio=GameFilter.HudLayout(window,monitor,out anchor);
+        check("1080P 等比放大到 2K",Math.Abs(ratio-4f/3)<0.001 && anchor.X==0 && anchor.Y==1440,"");
+        GameFilter.HudLayout(new System.Drawing.Rectangle(0,0,1280,960),monitor,out anchor);
+        check("4:3 居中放大避开黑边",anchor.X==320 && anchor.Y==1440,"");
+        foreach(int screenHeight in new int[]{720,960,1080,1440})
+        {
+            var client=new System.Drawing.Rectangle(25,40,screenHeight*16/9,screenHeight);
+            check("原生 HUD 固定像素 "+screenHeight,GameFilter.HudLayout(client,System.Drawing.Rectangle.Empty,out anchor)==1f
+                && anchor.X==25 && anchor.Y==40+screenHeight,"");
+        }
+        foreach(float screenHeight in new float[]{1f,4f/3,1.5f,2f})
+        using(var regular=GameFilter.HudMask(screenHeight))
+        using(var marker=GameFilter.HudMask(screenHeight,true))
+        {
+            bool aligned=regular.Size==marker.Size;
+            for(int y=0;y<regular.Height && aligned;y+=2)
+                for(int x=0;x<regular.Width;x+=2)
+                {
+                    System.Drawing.Color shade=regular.GetPixel(x,y), green=marker.GetPixel(x,y);
+                    if(shade.A!=green.A || (green.A>0 && (green.G<254 || green.R!=0 || green.B!=0))) { aligned=false; break; }
+                }
+            check("HUD 绿色标记与补偿范围一致 "+screenHeight,aligned,"");
+        }
+        check("HUD 补偿随增益变化，原色和纯增色不压暗",
+            GameFilter.HudAlpha(GameFilter.Matrix(new int[]{150,100,0,0}))==0 &&
+            GameFilter.HudAlpha(GameFilter.Matrix(new int[]{100,200,0,0}))==128,"");
+        var autoFilter=new FilterSettings { Enabled=true,Selected=1 };
+        autoFilter.AutoValues[2]=80;
+        var autoCopy=FilterSettings.Decode(autoFilter.Encode());
+        var savedFilter=autoFilter.Encode(forStorage:true);
+        var startupFilter=FilterSettings.Decode(autoFilter.Encode(),forStorage:true);
+        check("旧配置已启用时重启仍关闭滤镜，保留模式、预设和参数",
+            !startupFilter.Enabled && startupFilter.Encode()==savedFilter
+            && savedFilter=="0"+autoFilter.Encode().Substring(1),"");
+        check("保存设置不影响本次启用及滤镜进程",autoFilter.Enabled && autoCopy.Enabled
+            && !FilterSettings.Decode(savedFilter).Enabled,"");
+        check("自动档配置独立保存，旧版进入手动档",autoCopy.Automatic && autoCopy.AutoValues[2]==80
+            && autoCopy.Selected==1 && !oldNight.Automatic && autoCopy.Current[2]==2
+            && !FilterSettings.Decode(autoFilter.Encode()+",1").Enabled,"");
+        var shadowAuto=autoCopy.Evaluate(new int[]{0x121212,0x171717});
+        var mixedAuto=autoCopy.Evaluate(new int[]{0x121212,0x171717,0x999999});
+        check("自动档全暗增强、遇亮收敛、纯黑与亮场恢复原色",
+            shadowAuto[0]>mixedAuto[0] && mixedAuto[0]>1 && GameFilter.Same(normalFilter,autoCopy.Evaluate(null))
+            && GameFilter.Same(normalFilter,autoCopy.Evaluate(new int[]{0,0}))
+            && GameFilter.Same(normalFilter,autoCopy.Evaluate(new int[]{0xc4c4c4,0xffffff})),"");
+        autoCopy.AutoValues[0]=0;
+        check("自动档零强度保持原色",GameFilter.Same(normalFilter,autoCopy.Evaluate(new int[]{0x181818})),"");
+        var previousAuto=FilterSettings.Decode(autoFilter.Encode().Replace(",100,50,80,P2",",84,37,15"));
+        check("旧自动档保留强度和鲜艳度，旧速度不作为暗部优先",
+            previousAuto.Automatic && previousAuto.Enabled && previousAuto.Selected==1
+            && string.Join(",",previousAuto.AutoValues)=="84,37,75"
+            && !FilterSettings.Decode(autoFilter.Encode().Replace(",80,P2",",101,P2")).Enabled,"");
+        var backlit=new int[100];
+        for(int i=0;i<100;i++) backlit[i]=i<10 ? 0xffffff : 0x141414;
+        Func<int,float> shadowLevel=delegate(int priority) {
+            float[] m=GameFilter.SceneMatrix(new int[]{100,50,priority},backlit,true);
+            return 20*(m[0]+m[5]+m[10])+255*m[20];
+        };
+        check("一成强光下优先级越高阴影越清楚，默认档保留提亮",
+            shadowLevel(0)<27 && shadowLevel(0)<shadowLevel(50) && shadowLevel(50)<shadowLevel(75)
+            && shadowLevel(75)>40 && shadowLevel(75)<shadowLevel(100),"");
+        float lastShadow=shadowLevel(75);
+        bool gradualLights=true;
+        for(int i=10;i<35;i++)
+        {
+            backlit[i]=0xffffff;
+            float nextShadow=shadowLevel(75);
+            gradualLights &= nextShadow<=lastShadow+0.01f && lastShadow-nextShadow<2;
+            lastShadow=nextShadow;
+        }
+        check("亮区占比从一成逐步增长时阴影平滑回落",gradualLights,"");
+        check("大面积亮区恢复高光限制",Math.Abs(shadowLevel(100)-shadowLevel(0))<0.01f,"");
+        for(int i=0;i<100;i++) backlit[i]=i<20 ? 0xb4b4b4 : 0x141414;
+        check("手电照墙仍保留暗处层次",shadowLevel(75)>38 && shadowLevel(75)>shadowLevel(0),"");
+        var histogramFilter=new FilterSettings();
+        var blackPatch=histogramFilter.Evaluate(new int[]{0,0,0x191919,0x232323});
+        var texture=histogramFilter.Evaluate(new int[]{0x030303,0x070707,0x161616,0x232323});
+        var redLight=histogramFilter.Evaluate(new int[]{0x100000,0x200000,0xff0000});
+        check("自动黑位保留纯黑，有纹理的阴影有限提亮",blackPatch[20]==0 && texture[20]>0
+            && texture[20]*255<=13.01f && redLight[0]+redLight[20]<=1.0001f,"");
+        var centerPixels=new int[576];
+        var border=new int[576];
+        int outside=0;
+        for(int i=0;i<576;i++)
+        {
+            bool center=i%32>=8 && i%32<24 && i/32>=4 && i/32<14;
+            centerPixels[i]=center ? 0x101010 : 0x777777;
+            border[i]=!center && outside++<160 ? 0x101010 : 0x777777;
+        }
+        var centerDark=histogramFilter.Evaluate(centerPixels);
+        var edgeDark=histogramFilter.Evaluate(border);
+        check("相同亮度分布时优先照顾中央暗区",centerDark[6]>edgeDark[6],"");
+        var history=new GameFilter.SceneHistory();
+        var autoHistory=new GameFilter.SceneHistory();
+        autoHistory.Observe(texture,true);
+        var jitter=(float[])texture.Clone();
+        jitter[6]+=0.05f;
+        autoHistory.Observe(jitter,true);
+        check("自动档忽略轻微曝光抖动",Object.ReferenceEquals(autoHistory.Accepted,texture),"");
+        var cadence=new GameFilter.SceneHistory();
+        cadence.Observe(texture,true);
+        for(int i=0;i<3;i++) cadence.Observe(jitter,true);
+        bool gradualDelay=cadence.SampleDelay==320;
+        for(int i=0;i<9;i++) cadence.Observe(texture,true);
+        check("稳定暗场分两档降频且最长间隔为400毫秒",gradualDelay && cadence.SampleDelay==400,"");
+        cadence.Observe(normalFilter,true);
+        bool quickCheck=cadence.SampleDelay==120;
+        cadence.Observe(normalFilter,true);
+        check("稳定后转亮仍快速确认并恢复常规采样",quickCheck && cadence.SampleDelay==240
+            && GameFilter.Same(cadence.Accepted,normalFilter),"");
+        for(int i=0;i<9;i++) cadence.Observe(normalFilter,true);
+        bool stableDay=cadence.SampleDelay==400;
+        cadence.Observe(texture,true);
+        cadence.Observe(normalFilter,true);
+        check("亮场降频后短暂闪暗不改变曝光",stableDay && cadence.SampleDelay==240
+            && GameFilter.Same(cadence.Accepted,normalFilter),"");
+        for(int i=0;i<9;i++) cadence.Observe(texture,false);
+        check("手动档稳定后保留原采样频率",cadence.SampleDelay==240,"");
+        autoHistory.Observe(mixedAuto,true);
+        autoHistory.Observe(mixedAuto,true);
+        check("自动档持续转向灯下时分步调整",autoHistory.Accepted[6]<texture[6]
+            && autoHistory.Accepted[6]>mixedAuto[6],"");
+        autoHistory.Observe(normalFilter,true);
+        autoHistory.Observe(normalFilter,true);
+        check("自动档确认亮场后直接恢复原色目标",GameFilter.Same(autoHistory.Accepted,normalFilter),"");
+        history.Observe(texture);
+        history.Observe(normalFilter);
+        bool pendingFlash=history.Confirming && GameFilter.Same(history.Accepted,texture);
+        history.Observe(texture);
+        bool ignoredFlash=!history.Confirming && GameFilter.Same(history.Accepted,texture);
+        history.Observe(normalFilter);
+        history.Observe(normalFilter);
+        check("一次闪光不改变曝光，持续切换到亮场正常收回",pendingFlash && ignoredFlash
+            && !history.Confirming && GameFilter.Same(history.Accepted,normalFilter),"");
+        int[] night=FilterSettings.Default(0);
+        var dim=new int[]{0x202020,0x282828,0x101010,0x181818};
+        float[] dark=GameFilter.SceneMatrix(night,dim);
+        float[] light=GameFilter.SceneMatrix(night,new int[]{0xaaaaaa,0xf0f0f0,0xffffff});
+        float[] vivid=GameFilter.SceneMatrix(night,new int[]{0xff8800,0x00ff00});
+        Func<float[],int,float> filteredGray=(m,x)=>x*(m[0]+m[5]+m[10])+255*m[20];
+        var deep=GameFilter.SceneMatrix(FilterSettings.Default(1),dim);
+        check("暗景限制黑位并拉开阴影层次，深暗档保留更强提亮",
+            filteredGray(dark,0)<=9 && filteredGray(dark,32)-filteredGray(dark,16)>24
+            && filteredGray(deep,0)<=15 && filteredGray(deep,32)>filteredGray(dark,32),"");
+        check("暗景增强提亮并拉开暗阶，亮景白点不漂移",filteredGray(dark,32)>56
+            && filteredGray(dark,32)-filteredGray(dark,16)>18 && filteredGray(light,32)<44
+            && Math.Abs(filteredGray(light,255)-255)<0.01f,"");
+        check("浓色减弱增色，亮灯限制暗景增益",vivid[0]-vivid[1]<light[0]-light[1]
+            && filteredGray(GameFilter.SceneMatrix(night,new int[]{0x101010,0x101010,0xffffff}),255)<255.01f,"");
+        // gm_construct 暗室与灯下地砖，平均亮度相近时仍应按亮区余量区分。
+        var mixed=new int[100];
+        for(int i=0;i<mixed.Length;i++) mixed[i]=i<10 ? 0x8c8c8c : 0x0f0f0f;
+        var lamps=GameFilter.SceneMatrix(FilterSettings.Default(1),mixed);
+        check("全暗场加强暗阶，混合照明保留地面高光",
+            filteredGray(deep,20)>60 && filteredGray(lamps,110)<170 && filteredGray(lamps,110)>125
+            && filteredGray(lamps,140)<210 && filteredGray(lamps,20)<filteredGray(deep,20),"");
+        var neutral=GameFilter.SceneMatrix(new int[]{100,96,2,0,100},dim);
+        check("极暗画面保留红色层次，原色设置不强制增色",
+            deep[0]-deep[1]>2.8f && neutral[1]==0 && neutral[5]==0,"");
+        float[] step=GameFilter.Approach(light,dark,32);
+        bool gradual=step[20]>light[20] && step[20]<dark[20];
+        for(int j=0;j<150;j++) step=GameFilter.Approach(step,dark,32);
+        var calm=new GameFilter.SceneHistory();
+        calm.Observe(dark);
+        var noise=(float[])dark.Clone();
+        noise[6]+=0.01f;
+        noise[20]+=0.0005f;
+        calm.Observe(noise);
+        check("滤镜微小波动不反复改色",Object.ReferenceEquals(calm.Accepted,dark),"");
+        var fastFrames=dark;
+        var slowFrames=dark;
+        bool smooth=true;
+        for(int j=0;j<30;j++)
+        {
+            float[] previous=slowFrames;
+            slowFrames=GameFilter.Approach(previous,light,32);
+            fastFrames=GameFilter.Approach(GameFilter.Approach(fastFrames,light,16),light,16);
+            smooth &= slowFrames[6]<=previous[6] && previous[6]-slowFrames[6]<=0.084f;
+        }
+        check("转亮单步限幅，不同帧间隔下响应接近，卡顿后不跳变",
+            smooth && Math.Abs(fastFrames[6]-slowFrames[6])<0.01f
+            && dark[6]-GameFilter.Approach(dark,light,900)[6]<0.126f,"");
+        check("滤镜平滑过渡且恢复只认最后一次写入",gradual && GameFilter.Same(step,dark)
+            && GameFilter.MayRestore(step,dark) && !GameFilter.MayRestore(step,light),"");
+        var fixedPreset=FilterSettings.Default(2);
+        check("静态预设与黑屏回退",GameFilter.Same(GameFilter.Matrix(fixedPreset),GameFilter.SceneMatrix(fixedPreset,dim))
+            && GameFilter.Same(GameFilter.Matrix(night),GameFilter.SceneMatrix(night,new int[576])),"");
+        using (var scene=new System.Drawing.Bitmap(640,360,System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+        using (var filterSample=new System.Drawing.Bitmap(32,18,System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+        using (var surface=System.Drawing.Graphics.FromImage(scene))
+        using (var context=new System.Drawing.BufferedGraphicsContext())
+        using (var buffer=context.Allocate(surface,new System.Drawing.Rectangle(0,0,640,360)))
+        {
+            // 从可读的内存 DC 取样，Graphics.FromImage 的临时 HDC 只适合写入。
+            var graphics=buffer.Graphics;
+            int[] rgb=new int[576];
+            graphics.Clear(System.Drawing.Color.White);
+            using (var brush=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(16,32,48)))
+                graphics.FillRectangle(brush,64,36,512,288);
+            var center=new System.Drawing.Rectangle(64,36,512,288);
+            bool sampled=GameFilter.Reduce(graphics,center,filterSample,rgb) && Array.TrueForAll(rgb,p=>(p&0xffffff)==0x102030);
+            graphics.Clear(System.Drawing.Color.White);
+            check("滤镜缩采样裁掉边缘并刷新明暗帧",sampled && GameFilter.Reduce(graphics,center,filterSample,rgb)
+                && Array.TrueForAll(rgb,p=>(p&0xffffff)==0xffffff),"暗帧="+sampled+"，首像素="+rgb[0].ToString("X8"));
+        }
+        var packet = new byte[] {255,255,255,255,68,2,0,65,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0};
+        var rawNames = ServerQueryService.ReadPlayerNames(packet,true);
+        check("空名仍占位，不能按完整名单恢复", rawNames.Count==2 && ServerQueryService.ParseA2SPlayerNames(packet).Count==1
+            && JoinSession.CheckRoster("me",2,2,rawNames)==JoinSession.Roster.Loading,"");
+        packet[5]=1;
+        check("名单条数不符时不可重试",ServerQueryService.ReadPlayerNames(packet,true).Count==0,"");
+        packet[5]=2;
+        Array.Resize(ref packet,packet.Length-1);
+        check("截断名单不可重试",ServerQueryService.ReadPlayerNames(packet,true).Count==0,"");
+        var namesForJoin=new List<string>{"foo","bar"};
+        check("完整满员且不含本人",JoinSession.CheckRoster("me",2,2,namesForJoin)==JoinSession.Roster.FullAbsent
+            && JoinSession.CheckRoster("",2,2,namesForJoin)==JoinSession.Roster.Unknown
+            && JoinSession.CheckRoster("me",2,3,namesForJoin)==JoinSession.Roster.Unknown
+            && JoinSession.CheckRoster("me",3,3,namesForJoin)==JoinSession.Roster.Unknown
+            && JoinSession.CheckRoster("FO",2,2,namesForJoin)==JoinSession.Roster.PossibleSelf,"");
+        foreach(string loadingName in new[]{"   ","Loading...","unconnected","正在连接","加载中"})
+            check("加载占位保护 "+loadingName,JoinSession.CheckRoster("me",1,1,new List<string>{loadingName})==JoinSession.Roster.Loading,"");
+        var guard=new JoinSession();
+        guard.StartWatch();
+        guard.BeginCooldown("me");
+        long hz=System.Diagnostics.Stopwatch.Frequency, at=guard.AttemptTicks+30*hz;
+        guard.RecordScene("menu",at);
+        guard.RecordScene("nogame",at+hz);
+        guard.RecordScene("other",at+2*hz);
+        check("未知画面不计入冷却结束确认",guard.EndOcrChecks==0,"");
+        guard.RecordScene("menu",at+3*hz);
+        guard.RecordScene("list",at+4*hz);
+        check("两次有效画面确认",guard.EndOcrChecks==2,"");
+        check("连接前段与末段加快识屏",guard.WatchOcrIntervalMs(guard.AttemptTicks)==500
+            && guard.WatchOcrIntervalMs(guard.AttemptTicks+12*hz)==750 && guard.WatchOcrIntervalMs(at)==500,"");
+        guard.RosterGuard=true;
+        check("名单保底阶段降低识屏频率",guard.WatchOcrIntervalMs(at)==1500,"");
+        guard.CooldownUntilTicks=guard.AttemptTicks+180*hz;
+        var absent=JoinSession.Roster.FullAbsent;
+        check("名单连续确认遇到空名中断",!guard.ObserveRoster(absent,at+6*hz)
+            && !guard.ObserveRoster(absent,at+14*hz) && !guard.ObserveRoster(JoinSession.Roster.Loading,at+22*hz)
+            && guard.RosterHits==0,"");
+        guard.RecordScene("loading",at+27*hz);
+        check("识屏仍在加载时不累积",!guard.ObserveRoster(absent,at+30*hz) && guard.RosterHits==0,"");
+        check("无响应优先于满员名单",!guard.RecordScene("hung",at+34*hz)
+            && !guard.ObserveRoster(absent,at+35*hz) && guard.RosterHits==0,"");
+        guard.RecordScene("other",at+36*hz);
+        check("三次完整满员才恢复，重复回调及超时无效",!guard.ObserveRoster(absent,at+38*hz)
+            && !guard.ObserveRoster(absent,at+39*hz) && !guard.ObserveRoster(absent,at+46*hz)
+            && guard.ObserveRoster(absent,at+54*hz) && !guard.ConfirmRosterRetry(at+53*hz)
+            && guard.ConfirmRosterRetry(at+57*hz) && !guard.ConfirmRosterRetry(at+61*hz)
+            && !guard.ObserveRoster(absent,guard.CooldownUntilTicks),"");
+        guard.ResumeWatch();
+        check("恢复监测后旧名单无效",!guard.RosterGuard && !guard.ObserveRoster(absent,at+62*hz),"");
+        var owner = new JoinSession();
+        var contender = new JoinSession();
+        string leaseName = @"Local\RXJoinTest_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            check("第二个挤服任务不能同时启动",owner.TryReserveJoin(leaseName) && !contender.TryReserveJoin(leaseName),"");
+            owner.Stop();
+            check("停止后另一实例可接手",contender.TryReserveJoin(leaseName),"");
+        }
+        finally { owner.Stop(); contender.Stop(); }
+        var stalled=new JoinSession();
+        stalled.StartWatch();
+        stalled.BeginCooldown();
+        long startHung=stalled.AttemptTicks;
+        check("短暂卡顿、间隔过长及旧帧不能推定加载",!stalled.RecordScene("hung",startHung-1)
+            && !stalled.RecordScene("hung",startHung) && !stalled.RecordScene("other",startHung+hz)
+            && !stalled.RecordScene("hung",startHung+2*hz) && !stalled.RecordScene("hung",startHung+10*hz),"");
+        check("高频采样仍需持续无响应一秒",!stalled.RecordScene("hung",startHung+10*hz+hz/2)
+            && stalled.RecordScene("hung",startHung+11*hz),"");
+        stalled.BeginCooldown();
+        check("不同连接不累计无响应",!stalled.RecordScene("hung",stalled.AttemptTicks),"");
+        stalled.SawConfirmFail=true;
+        check("无响应后未知画面保持防重连",stalled.HoldUncertain("hung") && stalled.HoldUncertain("other")
+            && stalled.HoldUncertain("fail") && !stalled.SawConfirmFail && stalled.OcrHoldSend
+            && stalled.Summary()=="等待游戏响应" && stalled.HoldUncertain("modal_full")
+            && stalled.HoldUncertain("blank") && stalled.HoldUncertain("nogame")
+            && !stalled.HoldUncertain("menu") && !stalled.HoldUncertain("loading_plugin"), "");
+        stalled.ResumeWatch();
+        check("恢复监测清除无响应保护",!stalled.OcrHoldSend && !stalled.HoldUncertain("other"), "");
         string detail;
         var health = new AppPaths(Path.Combine(tmpDir, "health-private-dir"));
         Directory.CreateDirectory(health.Root);
@@ -182,6 +502,7 @@ internal static class ServiceTests
         check("只还原本次写入的命令，保留玩家另行复制的相同文本", JoinSession.OwnsPaste("connect a", 7, "connect a", 7)
             && !JoinSession.OwnsPaste("connect a", 7, "connect a", 8) && !JoinSession.OwnsPaste("connect a", 7, "connect b", 7)
             && !JoinSession.OwnsPaste(null, 0, null, 0), "");
+        check("轮询准备不消耗目标",session.PeekTarget()=="first" && session.PeekTarget()=="first","");
         bool rotation = session.NextTarget() == "first" && session.NextTarget() == "second";
         session.SetTargets(new List<string> { "other" });
         check("轮询与替换目标", rotation && session.NextTarget() == "other", "");
@@ -211,6 +532,8 @@ internal static class ServiceTests
         var clock = new TimerService { TotalSeconds = 60 };
         var start = new DateTime(2026, 1, 1);
         clock.Reset(true, start);
+        clock.Advance(start.AddSeconds(-30));
+        check("倒计时不会超过初始时长",clock.RemainingSeconds==60,"");
         clock.TogglePause(start.AddMilliseconds(1250));
         bool paused = clock.RemainingSeconds == 59 && !clock.Advance(start.AddSeconds(75));
         clock.Seek(12, start.AddSeconds(76));
@@ -283,10 +606,52 @@ internal static class ServiceTests
             && locked.Update(last, "新图", CustomBody.BuildUrlImageBody("https://example.invalid/new.png"))
             && uploads.RecoverUpload(url) == token, "");
 
-        string dirtyLine = @"C:\Users\Alice\Desktop\test.txt C:/Users/Bob/a.log /Users/Carol/b HubKey=secret123 76561198012345678 [WARN] fail";
+        int beforeDelete = locked.Count;
+        bool twoLinks = locked.Append("同名", CustomBody.BuildUrlImageBody(url)) && locked.Append("同名", body);
+        using (File.Open(paths.Custom, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            check("关联图片卡片保存失败时整组保留", twoLinks && !locked.RemoveRxImageCards(url)
+                && locked.Count == beforeDelete + 2, "");
+        bool removedLinks = locked.RemoveRxImageCards(url);
+        locked.Load();
+        check("删除同一直链的全部卡片，其他卡片原样保留", removedLinks && locked.Count == beforeDelete
+            && locked[0].Id == stable && locked[last].Title == "新图", "");
+
+        var shots = new List<MainForm.FeedbackShot>();
+        var one = new MainForm.FeedbackShot(Encoding.ASCII.GetBytes("abc"));
+        shots.Add(one);
+        string shotMessage = MainForm.FeedbackMessage("说明", shots, "");
+        check("截图预排链接与图床内容摘要一致，未提交时仅保存在内存",
+            !one.Uploaded && shotMessage == "说明\n[截图] https://rx-tools.pages.dev/img/ba7816bf8f01cfea414140de.png", "");
+        string exact = new string('x', 1000 - shotMessage.Length + 2);
+        check("提交前先检查正文和截图链接总长，环境摘要不得截断链接",
+            MainForm.FeedbackMessage(exact + "x", shots, "") == null
+            && MainForm.FeedbackMessage(exact, shots, "诊断") == exact + "\n[截图] " + one.Url, "");
+        var two = new MainForm.FeedbackShot(new byte[]{1,2});
+        shots.Add(two);
+        int uploadCalls = 0;
+        Func<MainForm.FeedbackShot,string> mockUpload = delegate(MainForm.FeedbackShot shot) {
+            uploadCalls++;
+            return uploadCalls == 2 ? "网络失败" : null;
+        };
+        check("截图上传部分失败时停止提交，重试仅上传未完成的图片",
+            MainForm.UploadFeedbackShots(shots, mockUpload) == "网络失败" && one.Uploaded && !two.Uploaded
+            && MainForm.UploadFeedbackShots(shots, mockUpload) == null && two.Uploaded
+            && MainForm.UploadFeedbackShots(shots, mockUpload) == null && uploadCalls == 3, "");
+        two.UnsavedToken = "pending";
+        check("已上传截图的本地凭证保存失败时，重试不能跳过该凭证",
+            MainForm.UploadFeedbackShots(shots, delegate(MainForm.FeedbackShot shot) {
+                return shot == two && shot.Uploaded ? "重试保存" : null;
+            }) == "重试保存", "");
+        shots.Clear();
+        check("移除全部截图后仅提交文字", MainForm.FeedbackMessage("文字", shots, "") == "文字"
+            && MainForm.UploadFeedbackShots(shots, mockUpload) == null && uploadCalls == 3, "");
+
+        string dirtyLine = @"C:\Users\Alice\Desktop\test.txt C:\Users\John Doe\Desktop\a.log /Users/Mary Jane/b.txt C:/Users/Bob/a.log /Users/Carol/b HubKey=secret123 76561198012345678 [WARN] fail";
         string cleanLine = MainForm.SanitizeDiagnosticLine(dirtyLine);
-        check("反馈诊断行脱敏（正反斜杠用户目录、密钥与 SteamID64）",
-            !cleanLine.Contains("Alice") && !cleanLine.Contains("Bob") && !cleanLine.Contains("Carol")
+        check("反馈诊断行脱敏（含空格用户名、正反斜杠用户目录、密钥与 SteamID64）",
+            !cleanLine.Contains("Alice") && !cleanLine.Contains("John") && !cleanLine.Contains("Doe")
+            && !cleanLine.Contains("Mary") && !cleanLine.Contains("Jane")
+            && !cleanLine.Contains("Bob") && !cleanLine.Contains("Carol")
             && !cleanLine.Contains("secret123") && !cleanLine.Contains("76561198012345678")
             && cleanLine.Contains("<USER>") && cleanLine.Contains("HubKey=***") && cleanLine.Contains("<ID>"), cleanLine);
 
@@ -323,5 +688,25 @@ internal static class ServiceTests
         check("大日志尾部截断丢弃残缺首行且无乱码",
             bigDiag.Contains("tail_valid_error") && !bigDiag.Contains("truncated_head_error")
             && bigDiag.IndexOf('\uFFFD') < 0, bigDiag);
+
+        string quotaErr;
+        var parsedQuota = ImageHostingService.ParseCfImageQuotaResult(
+            "{\"ok\":true,\"ipUsedBytes\":5242880,\"ipQuotaBytes\":104857600,\"count\":2,\"last\":\"2026-12-16T04:00:00Z\",\"recent\":[{\"fingerprint\":\"d93d975796fbcfff5a168edbe1b9b0de00d24803424c02836c383242624c0d9e\",\"size\":3145728,\"ts\":\"2026-12-16T04:00:00Z\"}]}",
+            out quotaErr);
+        var badQuota = ImageHostingService.ParseCfImageQuotaResult("{\"ok\":false,\"error\":\"rate limit\"}", out quotaErr);
+        check("RX 图床配额响应解析（正常、空异常拦截）",
+            parsedQuota != null && parsedQuota.IpUsedBytes == 5242880 && parsedQuota.Count == 2
+            && parsedQuota.Recent.Count == 1 && parsedQuota.Recent[0].SizeBytes == 3145728
+            && parsedQuota.Recent[0].Fingerprint == ImageHostingService.ImageQuotaFingerprint(url)
+            && badQuota == null && quotaErr == "rate limit", quotaErr);
+
+        string url2 = "https://rx-tools.pages.dev/img/fedcba9876543210fedcba98.png";
+        string tok2 = Guid.NewGuid().ToString("N");
+        bool savedTok = uploads.SaveDeleteToken(url2, tok2);
+        string foundTok = uploads.FindDeleteToken(url2);
+        var savedList = uploads.ListSavedTokenUrls();
+        uploads.ForgetDeleteToken(url2);
+        check("RX 图床长期上传凭证保存、列举与清理",
+            savedTok && foundTok == tok2 && savedList.Contains(url2) && uploads.FindDeleteToken(url2) == "", "");
     }
 }

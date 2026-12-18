@@ -213,6 +213,56 @@ public partial class MainForm
                     && mf.BindingConflict(2, mf.hkVk[0], 0).Length > 0 && mf.BindingConflict(2, HK_TOGGLE_VK, HK_TOGGLE_MOD).Length > 0
                     && mf.BindingConflict(2, 0xBB, 0).Length > 0, "");
                 mf.hkVk[1] = oldSecond;
+                var filterDefaults=DefaultFilterKeys();
+                chk("滤镜默认按键为 Alt+1 和 Alt+2，不占用现有热键",
+                    CardKeyName(filterDefaults[0])=="Alt+1" && CardKeyName(filterDefaults[1])=="Alt+2"
+                    && mf.FilterConflict(filterDefaults[0])=="" && mf.FilterConflict(filterDefaults[1])=="","");
+                chk("滤镜改键往返、重复和保留键回退",
+                    string.Join(",",ReadFilterKeys("1377,1057"))=="1377,1057"
+                    && ReadFilterKeys("1377,1377")[0]==filterDefaults[0]
+                    && ReadFilterKeys("1938,1057")[0]==filterDefaults[0]
+                    && !ValidFilterKey((int)Keys.W*16) && !ValidFilterKey((int)Keys.Tab*16+1),"");
+                mf.SwitchNavPage("filter");
+                bool initiallyOff=!mf.filterSettings.Enabled && mf.filterToggle.Text=="启用滤镜";
+                mf.ToggleFilter();
+                bool ready=mf.filterSettings.Enabled && !mf.filterPaused && mf.filterToggle.Text=="暂停滤镜"
+                    && mf.filterToggle.BackColor==System.Drawing.Color.FromArgb(185,28,28);
+                mf.ToggleFilter();
+                bool pausedFilter=mf.filterPaused && mf.filterToggle.Text=="恢复滤镜"
+                    && mf.filterStatus.BackColor==ThemePalette.WarningSoft;
+                mf.ToggleFilter();
+                chk("滤镜单按钮启用、暂停高亮和恢复",initiallyOff && ready && pausedFilter
+                    && !mf.filterPaused && mf.filterToggle.Text=="暂停滤镜","");
+                mf.filterToggle.ContextMenuStrip.Items[0].PerformClick();
+                chk("滤镜右键停用后返回预览",!mf.filterSettings.Enabled && !mf.filterPaused
+                    && mf.filterToggle.Text=="启用滤镜","");
+                mf.filterMode.SelectedIndex=0;
+                mf.filterNumbers[0].Value=76;
+                mf.filterBars[2].Value=88;
+                mf.filterMode.SelectedIndex=1;
+                chk("自动手动切换参数隔离，两组实拍已内嵌",!mf.filterSettings.Automatic && mf.filterSettings.AutoValues[0]==76
+                    && mf.filterBars[0].Value==mf.filterSettings.Current[0] && mf.FilterShot(0,false).Width==480
+                    && mf.FilterShot(1,false).Width==480 && mf.FilterShot(0,true).Height==270 && mf.FilterShot(1,true).Height==270,"");
+                mf.filterMode.SelectedIndex=0;
+                bool autoRestored=mf.filterNumbers[0].Value==76 && mf.filterBars[2].Maximum==100
+                    && mf.filterNumbers[2].Value==88 && mf.filterLabels[2].Text=="暗部优先";
+                using(var bitmap=new System.Drawing.Bitmap(160,90))
+                using(var graphics=System.Drawing.Graphics.FromImage(bitmap))
+                {
+                    var bounds=new System.Drawing.Rectangle(0,0,160,90);
+                    mf.DrawFilterShot(graphics,bounds,0);
+                    int original=bitmap.GetPixel(52,22).R;
+                    mf.DrawFilterShot(graphics,bounds,1);
+                    chk("自动档回切与实拍模拟提亮",autoRestored && bitmap.GetPixel(52,22).R>original,"");
+                }
+                mf.filterMode.SelectedIndex=1;
+                mf.filterNumbers[2].Value=9;
+                bool edited=mf.filterSettings.Current[2]==9 && mf.filterBars[2].Value==9 && mf.filterRevert[2].Enabled;
+                mf.filterBars[2].Value=FilterSettings.Default(0)[2];
+                chk("滤镜精调和滑杆双向同步，单项回到默认时关闭还原按钮",edited
+                    && mf.filterNumbers[2].Value==mf.filterBars[2].Value && !mf.filterRevert[2].Enabled
+                    && mf.filterSettings.Values[1][2]==FilterSettings.Default(1)[2],"");
+                mf.SwitchNavPage("join");
                 Control origJoinParent = mf.pJoinPanel.Parent;
                 if (origJoinParent != null) origJoinParent.Controls.Remove(mf.pJoinPanel);
                 mf.pJoinPanel.Visible = true;

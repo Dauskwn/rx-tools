@@ -201,13 +201,14 @@ internal sealed class OcrService
             || (flat.IndexOf("在加载", StringComparison.Ordinal) >= 0 && flat.IndexOf("site19", StringComparison.OrdinalIgnoreCase) >= 0))
             return "loading_plugin";
 
-        // ③ 满员/断连弹窗：明确说明被服务器拒连，可安全结束冷却后继续蹲位
-        if (flat.IndexOf("CONNREJECT", StringComparison.OrdinalIgnoreCase) >= 0
-            || flat.IndexOf("Disconnected", StringComparison.OrdinalIgnoreCase) >= 0
-            || flat.IndexOf("人数已满", StringComparison.Ordinal) >= 0
+        // ③ 标题通用于多种拒连原因，只作为居中复读线索。
+        if (flat.IndexOf("人数已满", StringComparison.Ordinal) >= 0
             || flat.IndexOf("服务器已满", StringComparison.Ordinal) >= 0
             || flat.IndexOf("Serverisfull", StringComparison.OrdinalIgnoreCase) >= 0)
             return "modal_full";
+        if (flat.IndexOf("CONNREJECT", StringComparison.OrdinalIgnoreCase) >= 0
+            || flat.IndexOf("Disconnected", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "modal_unknown";
 
         // ④ 控制台日志
         if (flat.IndexOf("Connectingto", StringComparison.OrdinalIgnoreCase) >= 0
@@ -274,9 +275,34 @@ internal sealed class OcrService
         const string capacity = @"(?:人数?已满|人数满了?|已满员?|满员|满服|(?:没有|无)(?:可用的?)?空位|人数已达到?上限|已达到?人数上限)";
         const string later = @"(?:请?稍后(?:再试|重试))?$";
         if (Regex.IsMatch(reason, subject + capacity + later)) return true;
+        // 1080p 缩放后「稍」可能漏掉禾旁。仅放宽这一整句，仍要求标题和两个按钮。
+        if (both && reason == "服务器人数已满请肖后再试") return true;
         if (Regex.IsMatch(reason, @"^(?:THE)?(?:SERVER(?:IS)?FULL|NO(?:FREE|AVAILABLE)?(?:PLAYER)?SLOTS(?:AVAILABLE)?)(?:PLEASETRYAGAINLATER)?$")) return true;
         // 正文严重残缺或实拍中「满」误读为「腐」时，标题和两个按钮都必须可靠。
         return strong && both && Regex.IsMatch(reason, @"^(?:服务器人数?已腐请稍后再试|满人|人满|满了|满请稍后再试)$");
+    }
+
+    internal static string BlockedReason(string text)
+    {
+        string flat = DialogText(text);
+        if (!Regex.IsMatch(flat, @"^(DISCONNECTED|S[2Z]C?CONNREJECT|CONNECTIONFAILED|连接失败|断开连接|已断开连接)")
+            || !Regex.IsMatch(flat, @"(关闭|CLOSE|COPY)$")) return null;
+        if (Regex.IsMatch(flat, "密码错误|密码不正确|密码无效|需要密码|BADPASSWORD|INVALIDPASSWORD|WRONGPASSWORD|PASSWORDREQUIRED"))
+            return "服务器需要密码或密码错误";
+        if (Regex.IsMatch(flat, "已被封禁|被封禁|被禁止进入|被封锁|YOU(?:ARE|HAVEBEEN)BANNED|BANNEDFROM|STEAMIDISBANNED"))
+            return "服务器提示已封禁";
+        if (Regex.IsMatch(flat, "版本不匹配|版本不一致|版本过旧|版本不兼容|VERSIONMISMATCH|DIFFERENTCLASS(TABLE|ES)|CLIENTOUTOFDATE|SERVERISOUTOFDATE|NEWERPROTOCOL|OLDERPROTOCOL"))
+            return "游戏与服务器版本不兼容";
+        return null;
+    }
+
+    // 必须有明确的断线、重启或超时正文，不能仅凭通用标题重试。
+    internal static bool IsDisconnectDialog(string text)
+    {
+        string flat = DialogText(text);
+        return Regex.IsMatch(flat, @"^(?:DISCONNECTED|连接断开|已断开连接|断开连接)(?:BY(?:SERVER|CONSOLE))?"
+            + @"(?:DISCONNECTED|SERVER(?:IS)?(?:RESTARTING|SHUTDOWN|SHUTTINGDOWN)|TIMEDOUT|CONNECTIONTIMEDOUT|LOSTCONNECTIONTOSERVER|服务器(?:正在)?重启中?|连接超时|与服务器断开连接)"
+            + @"(?:COPY关闭|COPYCLOSE|关闭COPY|关闭|CLOSE)$");
     }
 
     internal static bool IsRetryFailure(string text)
@@ -356,10 +382,75 @@ internal sealed class OcrService
         return dark >= 85; // 17×7 个采样点，允许标题、按钮和亮字
     }
 
+    // 深色 GMod 背景也可能没有文字。只认非黑、平坦且没有文字或面板边缘的中央区域。
+    internal static bool EmptyDialogArea(Bitmap bmp)
+    {
+        int x = bmp.Width / 2, y = bmp.Height / 2;
+        if (x < 180 || y < 48 || PanelWidth(bmp) != 0) return false;
+        int background = bmp.GetPixel(x, y).G;
+        if (background < 26) return false;
+        for (int dy = -26; dy <= 26; dy += 2)
+            for (int dx = -160; dx <= 160; dx += 3)
+                if (Math.Abs(bmp.GetPixel(x + dx, y + dy).G - background) > 12) return false;
+        return true;
+    }
+
+    // Source 的连接进度条位于面板左下方，满员弹窗的同一位置没有绿色进度块。
+    internal static bool HasConnectProgress(Bitmap bmp, int panel)
+    {
+        if (panel < 240 || bmp.Height < panel * .32) return false;
+        int left = (bmp.Width-panel)/2;
+        int rows = 0;
+        for (int y = bmp.Height/2 + panel*9/100; y <= bmp.Height/2 + panel*13/100; y++)
+        {
+            int green = 0;
+            for (int x = left + panel*5/100; x <= left + panel*10/100; x++)
+            {
+                Color c = bmp.GetPixel(x,y);
+                if (c.G >= 72 && c.G > c.R + 25 && c.G > c.B + 40) green++;
+            }
+            if (green >= panel/100 && ++rows >= panel/55) return true;
+        }
+        return false;
+    }
+
+    // Steam 刚收到请求时上一轮弹窗可能还在，下一次常规 OCR 时新弹窗又已出现。
+    // 短时间只看连接条，不启动多个 OCR 任务，也不把旧满员框当作新请求的结果。
+    internal static bool ProbeConnectProgress(long attempt)
+    {
+        IntPtr game = Native.FindGameWindow();
+        if (game == IntPtr.Zero) return false;
+        long until = attempt + System.Diagnostics.Stopwatch.Frequency * 4 / 10;
+        for (int i = 0; i < 5 && System.Diagnostics.Stopwatch.GetTimestamp() < until; i++)
+        {
+            if (i > 0) System.Threading.Thread.Sleep(35);
+            string method;
+            using (Bitmap frame = Native.CaptureWindowBitmap(game, out method))
+            {
+                if (frame == null || method == "screen_hung_fg") return false;
+                if (DarkDialogCenter(frame) && HasConnectProgress(frame, PanelWidth(frame))) return true;
+            }
+        }
+        return false;
+    }
+
+    // 等空位时只检查中央是否已有面板，不做 OCR，不保存截图。
+    internal static bool CaptureClearBaseline()
+    {
+        IntPtr game = Native.FindGameWindow();
+        if (game == IntPtr.Zero) return false;
+        string method;
+        using (Bitmap frame = Native.CaptureWindowBitmap(game, out method))
+        {
+            if (frame == null || method == "screen_hung_fg") return false;
+            return EmptyDialogArea(frame) || (!DarkDialogCenter(frame) && PanelWidth(frame) == 0);
+        }
+    }
+
     internal static bool NeedsDialogRetry(string scene, string center)
     {
         if (IsFullDialog(center) || IsRetryFailure(center)) return false;
-        return scene == "modal_full" || Regex.IsMatch(DialogText(center), "DISCONNECTED|REJECT|CONNECTIONFAILED|RETRIES|稍后再试|" + CapacityHint);
+        return scene == "modal_full" || scene == "modal_unknown" || Regex.IsMatch(DialogText(center), "DISCONNECTED|REJECT|CONNECTIONFAILED|RETRIES|稍后再试|" + CapacityHint);
     }
 
     internal string OcrScene(out string lastOcrRaw, out string dialog)
@@ -386,7 +477,13 @@ internal sealed class OcrService
                 return "fail";
             }
 
-            return ReadFrame(fullBmp, out lastOcrRaw, out dialog);
+            string result = ReadFrame(fullBmp, out lastOcrRaw, out dialog);
+            if (capMethod == "screen_hung_fg" && result != "loading_plugin")
+            {
+                dialog = "unknown";
+                return "hung";
+            }
+            return result;
         }
     }
 
@@ -394,57 +491,82 @@ internal sealed class OcrService
     {
             lastOcrRaw = "";
             dialog = "unknown";
-            int scale = fullBmp.Width >= 1280 ? 1 : 1280 / Math.Max(1, fullBmp.Width);
+            int scale = fullBmp.Width < 1280 ? 2 : 1;
             string text = OcrBitmapText(fullBmp, Math.Max(1, scale));
             if (text == null) return "fail";
             lastOcrRaw = text;
 
             string scene = ClassifyOcrText(text);
             string flat = Regex.Replace(text, @"\s+", "");
-            bool busy = Regex.IsMatch(flat, "加载|连接服务器|Connecting|Loading|Sendingclientinfo", RegexOptions.IgnoreCase);
+            // 背景列表可能含有 Loading 字样。明确的加载进度仍优先保护。
+            bool busy = scene == "loading" || Regex.IsMatch(flat,
+                "正在加载|加载中|加载插件|加载地图|Loading(map|addons)|Sendingclientinfo", RegexOptions.IgnoreCase);
             bool dark = DarkDialogCenter(fullBmp);
-            if (!dark && !Regex.IsMatch(DialogText(text), "DISCONNECTED|REJECT|CONNECTIONFAILED|RETRIES|稍后再试|" + CapacityHint)
-                && (scene == "menu" || scene == "list" || scene == "connecting" || scene == "other"))
+            if (!busy && !Regex.IsMatch(DialogText(text), "DISCONNECTED|REJECT|CONNECTIONFAILED|RETRIES|稍后再试|" + CapacityHint)
+                && ((!dark && (scene == "menu" || scene == "list" || scene == "connecting" || scene == "other"))
+                    || ((scene == "blank" || scene == "other" || scene == "connecting") && EmptyDialogArea(fullBmp))))
                 dialog = "clear";
-            if (dark && !busy && scene != "console" && scene != "loading_plugin")
+            if ((dark || scene == "modal_full" || scene == "modal_unknown") && !busy && scene != "console" && scene != "loading_plugin")
             {
                 int panel = PanelWidth(fullBmp);
                 string center = ReadDialog(fullBmp, panel, false);
+                if (panel > 0 && (scene == "blank" || scene == "other" || scene == "connecting")
+                    && !Regex.IsMatch(DialogText(center + text), "DISCONNECTED|REJECT|CONNECTIONFAILED|RETRIES|稍后再试|" + CapacityHint)
+                    && (Regex.IsMatch(DialogText(center), "正在连接服务器|CONNECTINGTOSERVER")
+                        || HasConnectProgress(fullBmp,panel)))
+                {
+                    dialog = "clear";
+                    return "connecting";
+                }
                 // 同一帧只补读小区域，不能把两档倍率当成两帧确认。
-                if (NeedsDialogRetry(scene, center))
+                string reason = BlockedReason(center);
+                if (reason == null && !IsDisconnectDialog(center) && NeedsDialogRetry(scene, center))
+                {
                     center = ReadDialog(fullBmp, panel, true, Regex.IsMatch(DialogText(center), "CONNECTIONFAILED|RETRIES"));
+                    reason = BlockedReason(center);
+                }
+                if (reason != null)
+                {
+                    lastOcrRaw = center;
+                    dialog = "blocked:" + reason;
+                    return "modal_blocked";
+                }
                 bool failed = IsRetryFailure(center);
-                if (failed || IsFullDialog(center))
+                bool disconnected = IsDisconnectDialog(center);
+                if (failed || disconnected || IsFullDialog(center))
                 {
                     string bandText = OcrCroppedRegion(fullBmp, .02, .32, .46, .22, 3);
                     if (bandText == null) return scene;
                     string left = ClassifyOcrText(bandText);
                     if (left == "loading_plugin" || left == "loading" || left == "connecting") return left;
                     lastOcrRaw = center;
-                    dialog = failed ? "failed" : "full";
+                    dialog = disconnected ? (Regex.IsMatch(DialogText(center),"重启|RESTARTING") ? "restart" : "disconnect")
+                        : failed ? "failed" : "full";
+                    if (disconnected) return "modal_disconnect";
                     return failed ? "modal_failed" : "modal_full";
                 }
             }
-            if (scene != "blank" && scene != "other" && scene != "connecting") return scene;
+            if (scene != "blank" && scene != "other" && scene != "connecting" && scene != "loading") return scene;
 
             // 读条界面左侧那行「正在加载插件中…」字小又灰，单独裁左中条带放大 3 倍再认
-            string band = OcrCroppedRegion(fullBmp, 0.02, 0.32, 0.46, 0.22, 3);
+            string band = OcrCroppedRegion(fullBmp, 0.01, 0.29, 0.48, 0.28, fullBmp.Width <= 1280 ? 4 : 3);
             if (!string.IsNullOrEmpty(band))
             {
                 string bs = ClassifyOcrText(band);
-                if (bs == "loading_plugin" || bs == "loading")
+                if (bs == "loading_plugin" || bs == "loading" || bs == "connecting")
                 {
                     lastOcrRaw = band;
                     return bs;
                 }
             }
 
+            if (scene == "loading" || scene == "connecting") return scene;
             // 宽区域只作原有冷却判断，不作为提前恢复依据。
             string mid = OcrCroppedRegion(fullBmp, 0.22, 0.28, 0.56, 0.44, 2);
             if (!string.IsNullOrEmpty(mid))
             {
                 string ms = ClassifyOcrText(mid);
-                if (ms == "modal_full" || ms == "menu")
+                if (ms == "modal_full" || ms == "modal_unknown" || ms == "menu")
                 {
                     lastOcrRaw = mid;
                     return ms;

@@ -274,6 +274,7 @@ internal sealed class CustomPage
                     return;
                 }
                 if (!RemoveCustomEntryAt(index)) { toast.ShowText(status + "，本地卡片未能删除"); return; }
+                imageStore.ForgetDeleteToken(url);
                 try { File.Delete(paths.GetRemoteCachePath(url)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 refresh();
                 hostForm.UpdateNavBadges();
@@ -622,6 +623,15 @@ internal sealed class CustomPage
                 if (!ImportPack()) return;
                 flow.Group = null; segCardKind.SetSelectedSilent(0); txtCardFilter.Clear(); rebuildCards(); hostForm.UpdateNavBadges();
             });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("RX 图床配额管理…", null, delegate {
+                ImageQuotaDialog.Show(hostForm, paths, imageStore, cardStore, hostForm.TrackFont, hostForm.ThemeDialog, delegate
+                {
+                    rebuildCards();
+                    hostForm.UpdateNavBadges();
+                });
+            });
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("清空卡片最近记录", null, delegate { hostForm.ClearRecentCards(); }).Enabled = hostForm.RecentCards.Count > 0;
             menu.Items.Add(hostForm.RememberCards ? "本次运行暂停记录卡片" : "恢复记录卡片", null, delegate { hostForm.RememberCards = !hostForm.RememberCards; });
             menu.Show(groupMenu, new Point(0, groupMenu.Height));

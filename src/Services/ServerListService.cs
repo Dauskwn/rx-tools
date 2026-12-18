@@ -9,19 +9,17 @@ internal static class ServerListService
     {
         try
         {
-            if (File.Exists(path))
-            {
-                string[] lines = File.ReadAllLines(path, Encoding.UTF8);
-                int n = 0;
-                for (int i = 0; i < lines.Length; i++) if (lines[i].Trim().Length > 0) n++;
-                var favList = new string[n];
-                int k = 0;
-                for (int i = 0; i < lines.Length; i++)
-                    if (lines[i].Trim().Length > 0) favList[k++] = lines[i].Trim();
-                return favList;
-            }
+            string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+            int n = 0;
+            for (int i = 0; i < lines.Length; i++) if (lines[i].Trim().Length > 0) n++;
+            var favList = new string[n];
+            int k = 0;
+            for (int i = 0; i < lines.Length; i++)
+                if (lines[i].Trim().Length > 0) favList[k++] = lines[i].Trim();
+            return favList;
         }
-        catch (Exception ex) { Native.Log("favs load: " + ex.Message); }
+        catch (FileNotFoundException) { }
+        catch (Exception ex) { Native.Log("favs load: " + ex.Message); return null; }
         return new string[0];
     }
 

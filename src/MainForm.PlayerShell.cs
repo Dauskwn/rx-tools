@@ -155,6 +155,7 @@ public partial class MainForm
         RegisterNavPage("timer", "倒计时", "实用工具", NavIconKind.Timer, 0, timerNavPage);
         RegisterNavPage("macros", "自定义按键", "实用工具", NavIconKind.Keyboard, 0, macroNavPage);
         RegisterNavPage("addons", "美化管理", "实用工具", NavIconKind.Layers, 0, addonHost);
+        RegisterNavPage("filter", "画面滤镜", "实用工具", NavIconKind.Theme, 0, CreateFilterPage());
 
         LoadFavs();
         FillSrvList();
@@ -195,6 +196,8 @@ public partial class MainForm
             lblHeaderSub.Text = "已收藏 " + favList.Length + " 台服务器 · 点击列标题排序";
         else if (activeNavKey == "cross")
             lblHeaderSub.Text = CrossSummary();
+        else if (activeNavKey == "filter")
+            lblHeaderSub.Text = "Windows 调色 · 仅在 GMod 前台生效";
         else if (activeNavKey == "addons")
             lblHeaderSub.Text = "本地美化包";
         else if (activeNavKey == "timer")

@@ -69,9 +69,20 @@ public partial class MainForm
         "改善小窗口下的导航和卡片布局，加快设置页和关于页首次打开速度~" +
         "修复切出游戏或关闭热键后，按键宏可能仍按住目标键的问题";
 
+    const string Filter206Changes =
+        "新增画面滤镜，可自动提亮暗处，也能手动选择预设并对比效果~" +
+        "新增 Breach HUD 保护（实验），减轻体力、角色名和血量过曝，支持 Magpie 等比放大~" +
+        "挤服助手能更快识别两种满员弹窗，确认后继续找空位，同服仍保留 30 秒保护~" +
+        "识屏不清时可用游戏昵称核对满员名单，减少加载期间重复连接~" +
+        "遇到明确的密码错误、封禁或版本不兼容时停止重试并说明原因~" +
+        "多个新版工具箱同时运行时，只允许一个挤服任务，避免重复连接~" +
+        "改善导航分组和窄窗口布局，优化搜索体验~" +
+        "修复配置、收藏和自定义数据读取异常后可能被空内容覆盖的问题";
+
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.6|2026-12-18|" + Filter206Changes,
         "1.9.5|2026-12-16|" + FeedbackDiagFix205Changes,
         "1.9.4|2026-12-16|" + HardeningAndFeedback204Changes,
         "1.9.3|2026-12-15|" + NetworkAndStability203Changes,
@@ -1254,7 +1265,17 @@ public partial class MainForm
             }
             catch (Exception ex) { Native.Log("update rollback exe fail: " + ex.Message); }
         }
-        if (!string.IsNullOrEmpty(oldData) && File.Exists(oldData))
+        // 首次安装底表没有旧文件可移回。仅撤回本次放置且未被修改的数据。
+        if (oldData != null && oldData.StartsWith("new:", StringComparison.Ordinal))
+        {
+            try
+            {
+                if (File.Exists(targetData) && !File.Exists(updData) && Sha256File(targetData)==oldData.Substring(4))
+                    MoveWithRetry(targetData, updData, 3);
+            }
+            catch (Exception ex) { Native.Log("rollback new data: "+ex.Message); }
+        }
+        else if (!string.IsNullOrEmpty(oldData) && File.Exists(oldData))
         {
             try
             {
@@ -1332,6 +1353,7 @@ public partial class MainForm
                     MoveWithRetry(targetData, oldDataUsed, 3);
                     movedDataOld = true;
                 }
+                else oldDataUsed = "new:" + Sha256File(updData);
                 MoveWithRetry(updData, targetData, 3);
                 placedData = true;
                 if (!File.Exists(targetData) || new FileInfo(targetData).Length != expectDataSize)
@@ -1363,7 +1385,7 @@ public partial class MainForm
             err = ex.Message;
             RollbackSelfUpdateFiles(
                 targetExe, movedExeOld ? oldExeUsed : "", placedExe ? updExe : "",
-                targetData, movedDataOld ? oldDataUsed : "", placedData ? updData : "",
+                targetData, movedDataOld || placedData ? oldDataUsed : "", placedData ? updData : "",
                 overridePath, movedOvOld ? oldOverrideUsed : "");
             return false;
         }

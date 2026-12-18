@@ -320,11 +320,21 @@ internal sealed class ImageDialog
             grpPrev.Controls.Add(lbPrevInfo);
 
             // 第 7 行：底部保存确认栏
+            var btnQuota = new Button();
+            btnQuota.Text = "图床配额…";
+            btnQuota.Font = fSmall;
+            btnQuota.SetBounds(16, 442, 98, 32);
+            btnQuota.Click += delegate
+            {
+                ImageQuotaDialog.Show(f, paths, imageStore, null, font, applyTheme, null);
+            };
+            f.Controls.Add(btnQuota);
+
             var lbSaveHint = new Label();
             lbSaveHint.Text = "";
             lbSaveHint.Font = fSmall;
             lbSaveHint.ForeColor = Color.FromArgb(95, 108, 126);
-            lbSaveHint.SetBounds(16, 448, 312, 22);
+            lbSaveHint.SetBounds(122, 448, 206, 22);
             f.Controls.Add(lbSaveHint);
 
             var btnSave = new Button();

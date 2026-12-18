@@ -31,7 +31,7 @@ public partial class MainForm
         resetTimer = new Button { Text = "重置" };
         resetTimer.Click += delegate
         {
-            countdown.Reset(false, DateTime.Now);
+            countdown.Reset(false, TimerService.Now);
             timerPulseAlpha = 1; timerFlashDim = false;
             EvaluateCurrentTimeline(); SyncTimerOverlay(true); UpdateTimerButtonsStyle(); UpdateTimerUi();
         };
@@ -486,7 +486,7 @@ public partial class MainForm
         for (int i = 0; i < p.Nodes.Count; i++) timerNodes.Add(p.Nodes[i].Clone());
         timerNodes.Sort(TimerChainNode.CompareNodes);
 
-        countdown.Reset(countdown.Running && !initQuiet, DateTime.Now);
+        countdown.Reset(countdown.Running && !initQuiet, TimerService.Now);
         timerFlashDim = false;
 
         EvaluateCurrentTimeline();

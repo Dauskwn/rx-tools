@@ -389,6 +389,15 @@ internal static class AddonTests
         var rows=lib.Scan(); var book=lib.LoadPlans(rows);
         var baseline=book.Find(book.Active);
         baseline.Set(b,false); lib.SavePlans(book);
+        var draftStars=book.Copy();
+        draftStars.Favorites.Add(book.Active);
+        bool refusedStars=false;
+        using(File.Open(Path.Combine(cache,"plans.v1"),FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            try { lib.SavePlans(draftStars); }
+            catch(IOException) { refusedStars=true; }
+        }
+        check("方案提交失败时恢复收藏",refusedStars && !File.Exists(Path.Combine(cache,"favorites.v1")),"");
         lib.Apply(book,rows);
         check("保存方案和无变化应用不产生历史",lib.History().Count==0,"");
         var expected=baseline.Copy(baseline.Name);
