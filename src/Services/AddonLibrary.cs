@@ -4,6 +4,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 
 internal sealed partial class AddonLibrary
 {
@@ -84,7 +86,7 @@ internal sealed partial class AddonLibrary
         internal string MissingId;
         internal string Id { get { return MissingId ?? Path.GetFileName(Dir); } }
         internal long Bytes;
-        internal string BinDigest;
+        internal string BinFallbackDigest;
         internal readonly Dictionary<string,int> Clashes = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
         internal readonly HashSet<Pack> Related = new HashSet<Pack>();
         // Only repeated paths need a content identity. Equal hashes share a value, unique lengths use the pack itself.
@@ -161,6 +163,45 @@ internal sealed partial class AddonLibrary
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicFileInfo
+    {
+        internal long Created, Accessed, Written, Changed;
+        internal uint Attributes;
+    }
+
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, EntryPoint="CreateFileW", ExactSpelling=true)]
+    static extern SafeFileHandle OpenAttributes(string name, uint access, uint sharing, IntPtr security,
+        uint creation, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll")]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out BasicFileInfo info, int size);
+
+    // NTFS ChangeTime 也会随重设修改时间而改变。只读属性，避免为列表打开文件内容。
+    static long ChangeStamp(string file)
+    {
+        // FILE_READ_ATTRIBUTES, SHARE_READ|WRITE|DELETE, OPEN_EXISTING, OPEN_REPARSE_POINT
+        using (var handle=OpenAttributes(file,0x80,7,IntPtr.Zero,3,0x200000,IntPtr.Zero))
+        {
+            BasicFileInfo info;
+            if (handle.IsInvalid || !GetFileInformationByHandleEx(handle,0,out info,Marshal.SizeOf(typeof(BasicFileInfo)))) return 0;
+            if ((info.Attributes & (uint)FileAttributes.ReparsePoint)!=0) throw new IOException("回收项中存在链接文件。");
+            return info.Changed;
+        }
+    }
+
+    bool SupportsChangeStamp()
+    {
+        try
+        {
+            var drive=new DriveInfo(Path.GetPathRoot(Bin));
+            return drive.DriveType==DriveType.Fixed && drive.DriveFormat=="NTFS";
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (ArgumentException) { return false; }
+    }
+
     internal List<Pack> Scan(bool removed = false)
     {
         return ScanCore(removed,null,true);
@@ -179,6 +220,7 @@ internal sealed partial class AddonLibrary
         ReusedHashes=0;
         var result = new List<Pack>();
         if (Directory.Exists(library)) Plain(library);
+        bool quick=removed && SupportsChangeStamp();
         foreach (string parent in removed ? new[] { Bin } : new[] { live, library })
         {
             if (!Directory.Exists(parent)) continue;
@@ -224,9 +266,15 @@ internal sealed partial class AddonLibrary
                         var info=new FileInfo(file);
                         pack.Bytes+=info.Length;
                         if (!removed) pack.Stamps.Add(rel,Tuple.Create(info.Length,info.LastWriteTimeUtc.Ticks));
+                        else if (quick)
+                        {
+                            long stamp=ChangeStamp(file);
+                            if (stamp>0) pack.Stamps.Add(rel,Tuple.Create(info.Length,stamp));
+                        }
                     }
                 }
-                if (removed) pack.BinDigest=Digest(pack.Dir,pack.Files);
+                // 没有可靠变更时间时保留原来的全量内容快照。
+                if (removed && pack.Stamps.Count!=pack.Files.Count) pack.BinFallbackDigest=Digest(pack.Dir,pack.Files);
                 result.Add(pack);
             }
         }

@@ -10,9 +10,10 @@ public partial class MainForm
 {
     void ShowTimerSimulation()
     {
-        var nodes = timerNodes.ConvertAll(n => n.Clone());
-        int total = Math.Max(1, countdown.TotalSeconds), defaultColor = timerColorIdx;
-        using (var f = new Form { Text = "时间链模拟播放", ClientSize = new Size(604, 308), StartPosition = FormStartPosition.CenterParent,
+        var nodes = EditorNodes.ConvertAll(n => n.Clone());
+        int total = EditorDuration, defaultColor = timerColorIdx;
+        string suffix = timerAutoSync ? (editingFiveK ? " · 5K" : " · 常规") : "";
+        using (var f = new Form { Text = "时间链模拟播放" + suffix, ClientSize = new Size(604, 308), StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false })
         using (var pulse = new System.Windows.Forms.Timer { Interval = 35 })
         {
@@ -81,7 +82,7 @@ public partial class MainForm
             dlg.MinimizeBox = false;
             dlg.StartPosition = FormStartPosition.CenterParent;
             dlg.AutoScaleMode = AutoScaleMode.None;
-            dlg.ClientSize = new Size(376, 288);
+            dlg.ClientSize = new Size(376, 268);
             dlg.Font = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
 
             var lbFont = new Label { Text = "字号：", AutoSize = false };
@@ -116,7 +117,8 @@ public partial class MainForm
             lbX.SetBounds(18, 100, 68, 22);
             dlg.Controls.Add(lbX);
 
-            var nX = new NumericUpDown { Minimum = -1000, Maximum = 1000, Value = Math.Max(-1000, Math.Min(1000, timerOffX)) };
+            const int limit = CountdownOverlay.OffsetLimit;
+            var nX = new NumericUpDown { Minimum = -limit, Maximum = limit, Value = timerOffX };
             nX.SetBounds(90, 97, 84, 26);
             dlg.Controls.Add(nX);
 
@@ -124,15 +126,11 @@ public partial class MainForm
             lbY.SetBounds(190, 100, 60, 22);
             dlg.Controls.Add(lbY);
 
-            var nY = new NumericUpDown { Minimum = -1000, Maximum = 1000, Value = Math.Max(-1000, Math.Min(1000, timerOffY)) };
+            var nY = new NumericUpDown { Minimum = -limit, Maximum = limit, Value = timerOffY };
             nY.SetBounds(254, 97, 102, 26);
             dlg.Controls.Add(nY);
 
-            var chkCard = new CheckBox { Text = "胶囊背板（半透明深色背景和底部进度条）", Checked = timerUseCard };
-            chkCard.SetBounds(18, 140, 340, 24);
-            dlg.Controls.Add(chkCard);
-
-            var display = new ThemedComboBox { Left = 90, Top = 176, Width = 266 };
+            var display = new ThemedComboBox { Left = 90, Top = 137, Width = 266 };
             var devices = new List<string> { "" };
             display.Items.Add("跟随游戏（未启动时用主屏）");
             foreach (var screen in Screen.AllScreens)
@@ -147,15 +145,21 @@ public partial class MainForm
                 display.Items.Add("原屏幕未连接 · 暂时跟随游戏");
             }
             display.SelectedIndex = devices.IndexOf(timerScreen);
-            dlg.Controls.Add(new Label { Text = "显示器：", Left = 18, Top = 179, Width = 72 });
+            dlg.Controls.Add(new Label { Text = "显示器：", Left = 18, Top = 140, Width = 72 });
             dlg.Controls.Add(display);
 
+            var hint = new Label { Text = "拖动蓝色预览框，松开固定。按 Esc 或右键取消。", AutoSize = false };
+            hint.SetBounds(18, 180, 350, 25);
+            var drag = new Button { Text = "拖动定位", FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+            drag.SetBounds(18, 214, 106, 34);
+            dlg.Controls.AddRange(new Control[] { hint, drag });
+
             var btnReset = new Button { Text = "重置位置", FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
-            btnReset.SetBounds(18, 232, 96, 32);
+            btnReset.SetBounds(134, 214, 96, 34);
             dlg.Controls.Add(btnReset);
 
             var btnOk = new Button { Text = "完成", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
-            btnOk.SetBounds(268, 232, 88, 32);
+            btnOk.SetBounds(268, 214, 88, 34);
             dlg.Controls.Add(btnOk);
             dlg.AcceptButton = btnOk;
 
@@ -169,7 +173,6 @@ public partial class MainForm
                 if (display.SelectedIndex >= 0) timerScreen = devices[display.SelectedIndex];
                 timerOffX = (int)nX.Value;
                 timerOffY = (int)nY.Value;
-                timerUseCard = chkCard.Checked;
                 EvaluateCurrentTimeline();
                 SyncTimerOverlay(layoutChanged);
                 UpdateTimerUi();
@@ -182,7 +185,17 @@ public partial class MainForm
             display.SelectedIndexChanged += delegate { applyLive(true); };
             nX.ValueChanged += delegate { applyLive(true); };
             nY.ValueChanged += delegate { applyLive(true); };
-            chkCard.CheckedChanged += delegate { applyLive(true); };
+            drag.Click += delegate
+            {
+                SyncTimerOverlay(true);
+                Point p;
+                if (!timerOverlay.PickPosition(dlg, out p)) return;
+                init = true;
+                nX.Value = Math.Max(-limit, Math.Min(limit, p.X));
+                nY.Value = Math.Max(-limit, Math.Min(limit, p.Y));
+                init = false;
+                applyLive(true);
+            };
             btnReset.Click += delegate
             {
                 init = true;
@@ -206,7 +219,7 @@ public partial class MainForm
         if (existing == null)
         {
             src.TriggerMode = Math.Max(0, Math.Min(2, lastAddedTriggerMode));
-            src.StartSec = Math.Min(90, Math.Max(0, countdown.TotalSeconds));
+            src.StartSec = Math.Min(90, EditorDuration);
             src.EndSec = 0;
             src.DurationSec = 5;
             src.ColorIdx = (timerColorIdx >= 0 && timerColorIdx < CountdownOverlay.TimerPalette.Length) ? timerColorIdx : 0;
@@ -216,7 +229,9 @@ public partial class MainForm
 
         using (var f = new Form())
         {
-            f.Text = existing == null ? "添加时间链事件 · RX 工具箱" : "编辑时间链事件 · RX 工具箱";
+            f.Text = (existing == null ? "添加时间链事件" : "编辑时间链事件")
+                + (timerAutoSync ? (editingFiveK ? " · 5K" : " · 常规") + " " + CountdownOverlay.FormatMmSs(EditorDuration) : " · RX 工具箱");
+            int limit = timerAutoSync ? EditorDuration : int.MaxValue;
             f.FormBorderStyle = FormBorderStyle.FixedDialog;
             f.StartPosition = FormStartPosition.CenterParent;
             f.MinimizeBox = false;
@@ -419,6 +434,11 @@ public partial class MainForm
             bOk.Click += delegate
             {
                 TimerChainNode cur = collect();
+                if (cur.EffectiveStartSec() > limit)
+                {
+                    MessageBox.Show(f, "触发时间不能超过整局时长 " + CountdownOverlay.FormatMmSs(limit) + "。", "时间链事件");
+                    return;
+                }
                 if (cur.ColorIdx < 0 && cur.FlashMode == 0 && string.IsNullOrEmpty(cur.LabelText))
                 {
                     toast.ShowText("请至少设置变色、闪烁或文字标注中的一项");

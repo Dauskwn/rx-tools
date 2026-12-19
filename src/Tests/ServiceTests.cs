@@ -508,6 +508,11 @@ internal static class ServiceTests
         check("轮询与替换目标", rotation && session.NextTarget() == "other", "");
         session.Stop();
         session.StartWatch();
+        session.SetWatchResult(2,0,0,0,8,9);
+        check("无 VIP 排队显示空位差额",session.Summary()=="还差 1 个空位","");
+        session.SetWatchResult(2,0,0,0,9,9,36*hz);
+        check("同服保护倒数随时间更新并自行消失",session.PollHint(33*hz)=="同服保护剩余 3 秒"
+            && session.PollHint(36*hz)=="","");
         session.SetWatchResult(2, 1, 1, 0, 0);
         bool partial = session.Summary() == "等待空位";
         session.SetWatchResult(2, 2, 2, 0, 0);

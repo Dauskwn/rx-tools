@@ -515,6 +515,8 @@ public partial class MainForm
         SampleJoinBaseline(myGen, System.Diagnostics.Stopwatch.GetTimestamp());
         joinSession.Rounds++;
         int bestFree = -1;
+        string bestAddress = "";
+        long earliestRetry = 0;
         int held = 0, syncing = 0, unknown = 0, overtime = 0;
         joinSession.NextPollTicks = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(pollMs * (freq / 1000.0));
         Interlocked.Exchange(ref joinSession.InFlight, snap.Length);
@@ -560,7 +562,11 @@ public partial class MainForm
                     // 请求在途时用户可能已经取消勾选或切换了 VIP 选项。
                     if (joinSession.Targets == null || !joinSession.Targets.Contains(addr)) return;
                     int minFree = JoinSession.SlotMinFreeForVip(slotHasVip == 1);
-                    if (ok && maxPlayers > 0) bestFree = Math.Max(bestFree, Math.Max(0, maxPlayers - players));
+                    if (ok && players >= 0 && maxPlayers > 0 && players <= maxPlayers && maxPlayers - players > bestFree)
+                    {
+                        bestFree = maxPlayers - players;
+                        bestAddress = addr;
+                    }
                     if (ok) joinSession.OkCount++;
                     else joinSession.FailCount++;
 
@@ -604,8 +610,9 @@ public partial class MainForm
                     }
                     else if (!awaiting && ok && JoinSession.IsSlotAvailable(players, maxPlayers, minFree) && joinSession.CooldownUntilTicks <= 0)
                     {
-                        if (!joinSession.CanLaunch(addr, System.Diagnostics.Stopwatch.GetTimestamp()))
-                            joinSession.LastEvent = "同服 30 秒保护中，继续监测空位";
+                        long retry = joinSession.RetryDeadline(addr);
+                        if (retry > System.Diagnostics.Stopwatch.GetTimestamp())
+                            earliestRetry = earliestRetry == 0 ? retry : Math.Min(earliestRetry, retry);
                         else if (Interlocked.CompareExchange(ref joinSession.Claimed, 1, 0) == 0)
                         {
                             ExecuteSlotTrigger(addr, alias, players, maxPlayers);
@@ -617,17 +624,19 @@ public partial class MainForm
                     {
                         if (targetVersion != joinSession.TargetVersion) return;
                         if (joinSession.CooldownUntilTicks <= 0)
-                            joinSession.SetWatchResult(joinSession.Targets.Count, held, overtime, syncing, bestFree);
+                            joinSession.SetWatchResult(joinSession.Targets.Count, held, overtime, syncing, bestFree, minFree, earliestRetry);
                         if (bestFree >= 0) lastServerRefresh = DateTime.Now.ToString("HH:mm:ss");
                         if (srvSortCol >= 0 || serverFilter.SelectedIndex >= 3 || serverSearch.TextLength > 0) FilterServers();
-                        if (joinSession.CooldownUntilTicks <= 0 && syncing > 0)
+                        if (joinSession.CooldownUntilTicks <= 0 && earliestRetry != 0)
+                            joinSession.LastEvent = "有空位，继续监测";
+                        else if (joinSession.CooldownUntilTicks <= 0 && syncing > 0)
                             joinSession.LastEvent = "正在确认 " + syncing + " 台服务器的回合状态…";
                         else if (joinSession.CooldownUntilTicks <= 0 && held > 0)
                             joinSession.LastEvent = (overtime == held ? held + " 台 5K 计时归零，等待结局" : held + " 台处于最后一局尾声，暂缓连接") + (held < snap.Length ? " · 其余继续监测" : "");
                         else if (joinSession.CooldownUntilTicks <= 0 && bestFree < minFree)
                             joinSession.LastEvent = bestFree < 0 ? "本轮未取得人数，正在重试"
                                 : bestFree == 0 ? "有响应的服务器均已满员"
-                                : string.Format("最多剩 {0} 个空位，需至少 {1} 个", bestFree, minFree);
+                                : GetTimerServerShortLabel(bestAddress) + " · 还差 " + (minFree-bestFree) + " 个空位（预留位）";
                         if (unknown > 0 && joinSession.CooldownUntilTicks <= 0 && bestFree < minFree)
                             joinSession.LastEvent += " · " + unknown + " 台回合未知，按空位判断";
                         UpdateJoinHint();

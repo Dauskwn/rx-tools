@@ -187,6 +187,13 @@ public partial class MainForm
             && JoinSession.BuildSteamGmodConnectUri("1.2.3.4:99999") == "",
             uriV4 + " | " + uriV6);
 
+        chk("进服提示区分满员、预留差额、暂缓和可进",
+            JoinSession.SlotHint(70,70,true,false)=="满员"
+            && JoinSession.SlotHint(69,70,false,false).Contains("还差 8 个空位")
+            && JoinSession.SlotHint(62,70,false,false).Contains("还差 1 个空位")
+            && JoinSession.SlotHint(61,70,false,true).Contains("暂缓")
+            && JoinSession.SlotHint(69,70,true,false).Contains("可尝试")
+            && JoinSession.SlotHint(-1,70,true,false).Contains("待确认"),"");
         chk("自动进服 VIP=8 预留位门槛判定（无 VIP 需 >8 空位，有 VIP ≥1 空位）与档位映射",
             !JoinSession.IsSlotAvailable(70, 70, JoinSession.SlotMinFreeForVip(true))
             && JoinSession.IsSlotAvailable(69, 70, JoinSession.SlotMinFreeForVip(true))
@@ -402,18 +409,97 @@ public partial class MainForm
                 bool transient = mf.navRail.Collapsed && !mf.navRailCollapsed;
                 mf.navRail.FitWindow(1080);
                 chk("窄窗口自动收起导航不覆盖用户偏好", transient && !mf.navRail.Collapsed, "");
+                mf.SwitchNavPage("timer");
                 mf.timerAutoSync = true;
                 mf.SyncTimerFromServerStatus(true);
                 mf.UpdateStatusPills();
                 chk("缺少昵称时不把手动时间误报为同步结果", mf.lblTimerBig.Text == "--:--" && mf.timerOverlay.WaitingForSync
                     && mf.statusPillBar.Find("timer").Text.Contains("未设置昵称") && mf.timerTimeline.AutoSync
                     && !mf.timerTimeline.IsRunning && mf.btnTimerStart.Text.Contains("填写游戏昵称"), "");
+                // 自检不显示主窗体，临时脱离隐藏的父页才能检查按钮自身的可见性。
+                Control timerParent = mf.pTimerPanel.Parent;
+                Rectangle timerBounds = mf.pTimerPanel.Bounds;
+                mf.pTimerPanel.Parent = null;
+                mf.LayoutTimer();
+                bool timerLayoutOk = !mf.editNickname.Visible;
+                string timerLayoutInfo = "empty=" + timerLayoutOk;
+                mf.SetGameNickname("测试昵称 & " + new string('长', 32));
+                mf.chainOpen = true;
+                foreach (int width in new int[] { 600, 760, 960 })
+                {
+                    mf.pTimerPanel.Width = width;
+                    mf.timerAutoSync = true;
+                    mf.LayoutTimer();
+                    int visLeft = mf.btnTimerVis.Left;
+                    timerLayoutInfo += string.Format(" w={0} auto={1}/{2}/{3}/{4} events={5}/{6}", width,
+                        visLeft, mf.editNickname.Visible, mf.editNickname.Left, mf.editNickname.Right,
+                        mf.previewTimer.Right, mf.btnChainAdd.Left);
+                    timerLayoutOk &= visLeft == mf.btnTimerStart.Right + 8
+                        && mf.editNickname.Visible && mf.editNickname.Left >= mf.btnTimerVis.Right + 8
+                        && mf.editNickname.Right == width - 8 && mf.editNickname.Text.StartsWith("修改昵称")
+                        && mf.editNickname.AutoEllipsis && !mf.editNickname.UseMnemonic
+                        && mf.previewTimer.Right + 8 <= mf.btnChainAdd.Left;
+                    mf.timerAutoSync = false;
+                    mf.LayoutTimer();
+                    timerLayoutInfo += string.Format(" manual={0}/{1}/{2}", mf.btnTimerPause.Right,
+                        mf.resetTimer.Left, mf.resetTimer.Right);
+                    timerLayoutOk &= mf.btnTimerVis.Left == visLeft && !mf.editNickname.Visible
+                        && mf.btnTimerPause.Left >= mf.btnTimerVis.Right + 8
+                        && mf.resetTimer.Left >= mf.btnTimerPause.Right + 8 && mf.resetTimer.Right == width - 8;
+                }
+                chk("倒计时双模式悬浮窗位置固定，长昵称和窄屏操作按钮不重叠", timerLayoutOk, timerLayoutInfo);
+                mf.timerAutoSync = true;
+                mf.chainOpen = false;
+                mf.pTimerPanel.Bounds = timerBounds;
+                mf.pTimerPanel.Parent = timerParent;
                 mf.SetGameNickname("本地示例");
+                mf.LayoutTimer();
                 int beforeSwitch = mf.timerFollowVersion;
                 mf.ResetTimerFollow("127.0.0.1:27016");
                 mf.ApplyTimerFollowResult(beforeSwitch, "127.0.0.1:27015");
                 chk("换服后丢弃上次查询结果", mf.GetTimerAutoTargetAddr() == "127.0.0.1:27016", "");
                 mf.srvRoundMap[mf.GetTimerAutoTargetAddr()] = finalState;
+                mf.timerAutoNodes.Add(TimerChainPreset.MakeNode(2, 110, 0, 5, 1, 0, "常规提醒"));
+                mf.timerFiveKNodes.Add(TimerChainPreset.MakeNode(2, 1050, 0, 5, 2, 0, "5K 提醒"));
+                mf.chainMode.SelectedIndex = 2;
+                mf.SyncTimerFromServerStatus(true);
+                chk("编辑 5K 时常规实战提醒不受影响", mf.timerTimeline.TotalSeconds == 1080
+                    && mf.timerTimeline.PreviewOnly && !mf.timerTimeline.IsRunning
+                    && mf.timerTimeline.Nodes == mf.timerFiveKNodes && mf.countdown.TotalSeconds == 1020
+                    && mf.timerOverlay.ActiveLabel == "常规提醒" && mf.lvTimerChain.Items[0].SubItems[3].Text == "仅预览", "");
+                mf.chainMode.SelectedIndex = 0;
+                chk("跟随服务器恢复常规时间链", mf.timerTimeline.TotalSeconds == 1020
+                    && mf.timerTimeline.IsRunning && mf.timerTimeline.Nodes == mf.timerAutoNodes, "");
+                finalState.ModeName = "5K";
+                mf.SyncTimerFromServerStatus(false);
+                chk("服务器切到 5K 同步更换事件、时长和悬浮提醒", mf.timerTimeline.TotalSeconds == 1080
+                    && mf.timerTimeline.IsRunning && mf.timerTimeline.Nodes == mf.timerFiveKNodes
+                    && mf.lvTimerChain.Items[0].SubItems[1].Text.StartsWith("17:30")
+                    && mf.timerOverlay.ActiveLabel == "5K 提醒", "");
+                finalState.ModeName = "常规模式";
+                mf.timerAutoNodes.Clear();
+                mf.timerFiveKNodes.Clear();
+                mf.LayoutTimer();
+                mf.chkTimerServerInfo.Checked = true;
+                mf.SyncTimerFromServerStatus(true);
+                chk("同步悬浮窗附加当前服和剩余局数", mf.chkTimerServerInfo.Enabled
+                    && mf.timerOverlay.ServerText.EndsWith(" · 最后一局"), "");
+                mf.timerAutoSync = false;
+                mf.LayoutTimer();
+                mf.chkTimerAdaptiveColor.Checked = mf.chkTimerCard.Checked = mf.chkTimerEventPreview.Checked = true;
+                chk("手动计时保留服务器勾选，其他显示选项即时生效", !mf.chkTimerServerInfo.Enabled
+                    && mf.chkTimerServerInfo.Checked && mf.timerOverlay.ServerText == ""
+                    && mf.timerOverlay.AdaptiveColor && mf.timerOverlay.UseCardStyle && mf.timerOverlay.ShowEventPreview, "");
+                mf.chkTimerCard.Checked = false;
+                chk("关闭胶囊保留智能调色", mf.timerOverlay.AdaptiveColor && !mf.timerOverlay.UseCardStyle, "");
+                mf.chkTimerAdaptiveColor.Checked = mf.chkTimerEventPreview.Checked = false;
+                chk("关闭智能调色恢复固定字色", !mf.timerOverlay.AdaptiveColor, "");
+                mf.timerAutoSync = true;
+                mf.LayoutTimer();
+                mf.SyncTimerOverlay(true);
+                chk("切回自动计时恢复服务器信息", mf.chkTimerServerInfo.Enabled && mf.timerOverlay.ServerText.Length > 0, "");
+                mf.chkTimerServerInfo.Checked = false;
+                chk("关闭服务器信息后清空悬浮窗附行", mf.timerOverlay.ServerText == "", "");
                 int priorOffset = mf.timerAutoOffsetSec;
                 mf.timerAutoOffsetSec = -10;
                 finalState.ReceivedTicks = System.Diagnostics.Stopwatch.GetTimestamp();

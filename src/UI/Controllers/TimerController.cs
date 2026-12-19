@@ -115,6 +115,18 @@ public partial class MainForm
         return addr;
     }
 
+    internal static string ServerCaption(string name, ServerRoundState state, long now)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "";
+        name = name.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var elements = new System.Globalization.StringInfo(name);
+        if (elements.LengthInTextElements > 14) name = elements.SubstringByTextElements(0, 13) + "…";
+        if (state == null || !state.Fresh(now) || state.RoundsLeft < 0) return name + " · 剩余局数未知";
+        if (state.RoundsLeft == 0)
+            return name + (state.RoundPhase == "回合结束" ? " · 最后一局已结束" : " · 最后一局");
+        return name + " · 剩 " + state.RoundsLeft + " 局";
+    }
+
     void RefreshTimerAutoFollowServerAsync(bool force)
     {
         if (!timerAutoSync || !IsTimerAutoFollowMode()) return;
@@ -237,21 +249,34 @@ public partial class MainForm
         return round != null && round.RoundTimeLeft >= 0 ? "暂无最新数据" : "等待同步";
     }
 
-    void LoadTimerNodesForAutoMode()
+    // 下方编辑器可单独预览另一种模式，实际提醒始终按服务器选择。
+    bool editingFiveK;
+    List<TimerChainNode> EditorNodes
     {
-        timerNodes.Clear();
-        if (timerAutoNodes != null)
-        {
-            for (int i = 0; i < timerAutoNodes.Count; i++)
-                timerNodes.Add(timerAutoNodes[i].Clone());
-        }
-        timerNodes.Sort(TimerChainNode.CompareNodes);
+        get { return !timerAutoSync ? timerNodes : editingFiveK ? timerFiveKNodes : timerAutoNodes; }
+    }
+
+    int EditorDuration
+    {
+        get { return !timerAutoSync ? Math.Max(1, countdown.TotalSeconds)
+            : editingFiveK ? TimerAutoSync.FiveKSeconds : TimerAutoSync.NormalSeconds; }
+    }
+
+    void SelectChainEditor()
+    {
+        if (!timerAutoSync) return;
+        var state = GetTimerAutoRoundState();
+        editingFiveK = chainMode.SelectedIndex == 2 ||
+            (chainMode.SelectedIndex == 0 && state != null && state.Is5KMode);
+        RefillTimerChainList();
     }
 
     void SyncTimerFromServerStatus(bool forceUi)
     {
         if (!timerAutoSync) return;
         ServerRoundState st = GetTimerAutoRoundState();
+        if (chainMode.SelectedIndex == 0 && editingFiveK != (st != null && st.Is5KMode))
+            SelectChainEditor();
         int autoBaseTotal = TimerAutoSync.DurationSeconds(st);
         if (countdown.TotalSeconds != autoBaseTotal)
         {
@@ -279,8 +304,7 @@ public partial class MainForm
         countdown.Stop();
         lastTimerAutoUiSec = -1;
         timerAutoPulseEpoch = DateTime.Now;
-        LoadTimerNodesForAutoMode();
-        RefillTimerChainList();
+        SelectChainEditor();
         if (string.IsNullOrEmpty(timerAutoServerAddr))
             timerAutoServerAddr = TIMER_AUTO_FOLLOW_SENTINEL;
         if (IsTimerAutoFollowMode())
@@ -291,10 +315,13 @@ public partial class MainForm
         if (!initQuiet) SaveSettings();
     }
 
-    void OnTimerEventPreviewToggled()
+    void OnTimerDisplayChanged()
     {
-        if (suppressTimerCtrl || chkTimerEventPreview == null) return;
+        if (suppressTimerCtrl || suppressSettingsSave) return;
         timerShowEventPreview = chkTimerEventPreview.Checked;
+        timerServerInfo = chkTimerServerInfo.Checked;
+        timerAdaptiveColor = chkTimerAdaptiveColor.Checked;
+        timerUseCard = chkTimerCard.Checked;
         SyncTimerOverlay(true);
         UpdateTimerUi();
         SaveSettings();
@@ -302,9 +329,11 @@ public partial class MainForm
 
     void EvaluateCurrentTimeline()
     {
+        var activeNodes = timerNodes;
         if (timerAutoSync)
         {
             var round = GetTimerAutoRoundState();
+            activeNodes = round != null && round.Is5KMode ? timerFiveKNodes : timerAutoNodes;
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
             string phase = TimerAutoSync.PhaseLabel(round, now);
             if (phase.Length > 0 || round == null || round.GetLiveRemainSec(now) < 0)
@@ -320,7 +349,7 @@ public partial class MainForm
                 return;
             }
         }
-        TimerChainPreset.EvaluateTimeline(timerNodes, countdown.RemainingSeconds, timerColorIdx,
+        TimerChainPreset.EvaluateTimeline(activeNodes, countdown.RemainingSeconds, timerColorIdx,
             out timerActiveColorIdx, out timerActiveFlash, out timerActiveLabel);
     }
 
@@ -467,6 +496,9 @@ public partial class MainForm
         timerOverlay.FlashDim = timerFlashDim;
         timerOverlay.PulseAlpha = timerPulseAlpha;
         timerOverlay.UseCardStyle = timerUseCard;
+        timerOverlay.AdaptiveColor = timerAdaptiveColor;
+        timerOverlay.ServerText = timerServerInfo && timerAutoSync
+            ? ServerCaption(GetTimerServerShortLabel(GetTimerAutoTargetAddr()), round, System.Diagnostics.Stopwatch.GetTimestamp()) : "";
         timerOverlay.ActiveLabel = lbl;
         timerOverlay.ShowEventPreview = timerShowEventPreview;
         timerOverlay.EventPreviewText = prevTxt;
@@ -487,13 +519,7 @@ public partial class MainForm
 
     void SyncCurrentNodesToActivePreset()
     {
-        if (timerAutoSync)
-        {
-            timerAutoNodes.Clear();
-            for (int i = 0; i < timerNodes.Count; i++)
-                timerAutoNodes.Add(timerNodes[i].Clone());
-            return;
-        }
+        if (timerAutoSync) return;
         if (activePresetIdx >= 0 && activePresetIdx < timerPresets.Count)
         {
             timerPresets[activePresetIdx].TotalSec = Math.Max(1, countdown.TotalSeconds);

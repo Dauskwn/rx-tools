@@ -52,9 +52,10 @@ public partial class MainForm : Form
     int themeMode = 2;   // 0 = 跟随系统，1 = 夜间深色，2 = 护眼浅色（默认）
     Panel pTimerPanel, pTimerDiv1, pTimerDiv2;
     TimelineCanvas timerTimeline;
-    CheckBox chkTimerEventPreview;
+    CheckBox chkTimerEventPreview, chkTimerServerInfo, chkTimerAdaptiveColor, chkTimerCard;
     CountdownOverlay timerOverlay;
     bool timerUseCard = false;
+    bool timerServerInfo, timerAdaptiveColor;
     bool timerAutoSync = false, timerShowEventPreview = false;
     int timerAutoOffsetSec = 0;
     string timerAutoServerAddr = "";
@@ -68,6 +69,7 @@ public partial class MainForm : Form
     int activePresetIdx = 0;
     List<TimerChainNode> timerNodes = new List<TimerChainNode>();
     List<TimerChainNode> timerAutoNodes = new List<TimerChainNode>();
+    List<TimerChainNode> timerFiveKNodes = new List<TimerChainNode>();
     int timerActiveColorIdx = 0, timerActiveFlash = 0;
     string timerActiveLabel = "", lastTimerOverlayLabel = "", lastTimerPreviewText = "";
     bool timerFlashDim = false;
@@ -365,6 +367,19 @@ public partial class MainForm : Form
             return;
         }
         base.WndProc(ref m);
+    }
+
+    bool enhancedScaling;
+    bool? startupScaling;
+    protected override void CreateHandle()
+    {
+        // 仅在主窗体建窗时请求 GDI 增强，保持 96 DPI 布局和其他线程原有坐标系。
+        if (!startupScaling.HasValue) startupScaling = enhancedScaling && Native.SupportsGdiScaling();
+        if (!startupScaling.Value) { base.CreateHandle(); return; }
+        IntPtr previous = Native.SetThreadDpiAwarenessContext(Native.GdiScaled);
+        try { base.CreateHandle(); }
+        finally { if (previous != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(previous); }
+        if (previous == IntPtr.Zero) Native.Log("GDI 增强缩放不可用，沿用原缩放");
     }
 
     public MainForm(string icoPath, string[] tabTitles, string[][] tabItems, string dataDir)

@@ -468,6 +468,164 @@ public class Overlay : Form
 
 public class CountdownOverlay : Form
 {
+    internal const int OffsetLimit = 32768;
+    internal string ServerText = "";
+    int serverHeight;
+    bool positioning, adaptive;
+    readonly Timer contrastTimer = new Timer { Interval = 50 };
+    float light, targetLight;
+    int sampleDelay;
+    internal bool AdaptiveColor
+    {
+        get { return adaptive; }
+        set { if (adaptive != value) { adaptive = value; ResetContrast(); } }
+    }
+
+    float hueMix, targetHueMix;
+
+    void ResetContrast()
+    {
+        if (contrastFrame != null) { contrastFrame.Dispose(); contrastFrame = null; }
+        light = targetLight = hueMix = targetHueMix = 0;
+        sampleDelay = 0;
+        contrastTimer.Enabled = adaptive && Visible && !positioning;
+    }
+
+    internal static float EaseLight(float current, float target)
+    {
+        float diff = target-current;
+        if (Math.Abs(diff) < .012f) return target;
+        // 大幅明暗变化加快追踪，但每帧移动不超过原来的最大步幅。
+        float rate = Math.Min(.48f, .18f + Math.Max(0f, Math.Abs(diff)-.1f)*3.5f);
+        return current + Math.Max(-.18f, Math.Min(.18f, diff*rate));
+    }
+
+    Bitmap contrastFrame;
+
+    // 每个预设固定一个备用色，避免转动视角时在多个候选色之间跳动。
+    internal static Color AlternateColor(Color preset)
+    {
+        if (preset.ToArgb() == Color.Lime.ToArgb()) return Color.FromArgb(129, 40, 196);
+        if (preset.ToArgb() == Color.Cyan.ToArgb() || preset.ToArgb() == Color.DeepSkyBlue.ToArgb())
+            return Color.FromArgb(150, 28, 9);
+        if (preset.ToArgb() == Color.FromArgb(255, 68, 68).ToArgb()) return Color.Yellow;
+        return Color.FromArgb(0, 70, 174);
+    }
+
+    static bool SimilarChroma(Color a, Color b)
+    {
+        // 用通道差的跨度近似颜色差异，排除三个通道同时变亮或变暗的部分。
+        int r = a.R-b.R, g = a.G-b.G, bDiff = a.B-b.B;
+        return Math.Max(r,Math.Max(g,bDiff)) - Math.Min(r,Math.Min(g,bDiff)) < 120;
+    }
+
+    internal static void SampleBackground(Bitmap frame, Rectangle window, Color? preset, ref float brightness, ref float mix)
+    {
+        int matches = 0, conflicts = 0;
+        Color alternate = preset.HasValue ? AlternateColor(preset.Value) : Color.Empty;
+        double original = preset.HasValue ? RelativeLight(preset.Value)+.05 : 0;
+        double backup = preset.HasValue ? RelativeLight(alternate)+.05 : 0;
+        // window 是截取区域内的相对坐标。只统计窗口之外的边，贴屏时跳过缺失边。
+        int sum = 0, squares = 0, count = 0;
+        for (int side = 0; side < 4; side++)
+        {
+            bool horizontal = side < 2;
+            int edge = side == 0 ? window.Top-4 : side == 1 ? window.Bottom+3
+                     : side == 2 ? window.Left-4 : window.Right+3;
+            if (edge < 0 || edge >= (horizontal ? frame.Height : frame.Width)) continue;
+            int n = horizontal ? 24 : 12;
+            for (int i = 0; i < n; i++)
+            {
+                int x = horizontal ? window.Left + (2*i+1)*window.Width/(2*n) : edge;
+                int y = horizontal ? edge : window.Top + (2*i+1)*window.Height/(2*n);
+                if (x < 0 || y < 0 || x >= frame.Width || y >= frame.Height) continue;
+                Color c = frame.GetPixel(x,y);
+                count++;
+                if (preset.HasValue)
+                {
+                    double bg = RelativeLight(c)+.05;
+                    double before = Math.Max(original,bg)/Math.Min(original,bg);
+                    double after = Math.Max(backup,bg)/Math.Min(backup,bg);
+                    // 实验阈值。只有亮度和颜色都相近，且备用色明显改善对比才投票。
+                    if (before < 2.2 && SimilarChroma(c, preset.Value) && after >= before*1.35) matches++;
+                    if (after < 2.2 && SimilarChroma(c, alternate)) conflicts++;
+                }
+                int v = (54*c.R + 183*c.G + 19*c.B) >> 8;
+                sum += v;
+                squares += v*v;
+            }
+        }
+        if (count == 0) return;
+        if (preset.HasValue)
+        {
+            // 至少四成撞色才切换，降至两成再恢复。备用色撞色同样严重时保留原色。
+            if (matches <= conflicts || matches*5 <= count) mix = 0;
+            else if (matches*5 >= count*2 && (matches-conflicts)*5 >= count) mix = 1;
+        }
+        float mean = sum/(float)count;
+        double deviation = Math.Sqrt(Math.Max(0, squares/(double)count - (double)mean*mean));
+        // 明暗混杂时均值不可靠，逐渐回到原色与高对比描边。
+        float confidence = (float)Math.Max(0, Math.Min(1, (90-deviation)/50));
+        float next = confidence * Math.Max(0f, Math.Min(1f, (mean-90f)/108f));
+        if (Math.Abs(next-brightness) > .07f) brightness = next;
+    }
+
+    void AdjustContrast()
+    {
+        if (!Visible || !adaptive || positioning) return;
+        if (sampleDelay-- <= 0)
+        {
+            sampleDelay = 4;
+            try
+            {
+                Native.RECT rect;
+                Rectangle screen;
+                IntPtr previous = IntPtr.Zero;
+                try
+                {
+                    try { previous = Native.SetThreadDpiAwarenessContext(new IntPtr(-3)); }
+                    catch (EntryPointNotFoundException) { }
+                    if (!Native.GetWindowRect(Handle, out rect)) return;
+                    screen = Screen.FromHandle(Handle).Bounds;
+                }
+                finally { if (previous != IntPtr.Zero) Native.SetThreadDpiAwarenessContext(previous); }
+                Rectangle window = Rectangle.FromLTRB(rect.L, rect.T, rect.R, rect.B);
+                Rectangle area = Rectangle.Intersect(screen, Rectangle.Inflate(window, 4, 4));
+                if (area.Width > 0 && area.Height > 0)
+                {
+                    if (contrastFrame == null || contrastFrame.Size != area.Size)
+                    {
+                        if (contrastFrame != null) contrastFrame.Dispose();
+                        contrastFrame = new Bitmap(area.Width, area.Height);
+                    }
+                    using (var g = Graphics.FromImage(contrastFrame))
+                        g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+                    window.Offset(-area.X, -area.Y);
+                    SampleBackground(contrastFrame, window, UseCardStyle ? (Color?)null : ActivePreset, ref targetLight, ref targetHueMix);
+                }
+            }
+            catch (System.ComponentModel.Win32Exception) { sampleDelay = 39; targetLight = targetHueMix = 0; }
+            catch (ExternalException) { sampleDelay = 39; targetLight = targetHueMix = 0; }
+        }
+        if (light == targetLight && hueMix == targetHueMix) return;
+        hueMix = EaseLight(hueMix, targetHueMix);
+        light = EaseLight(light, targetLight);
+        RedrawLayered();
+    }
+
+    static Color Blend(Color a, Color b, float t)
+    {
+        return Color.FromArgb(a.A, (int)Math.Round(a.R+(b.R-a.R)*t),
+            (int)Math.Round(a.G+(b.G-a.G)*t), (int)Math.Round(a.B+(b.B-a.B)*t));
+    }
+
+    Color AdjustText(Color c) { return TimerTextColor(c, UseCardStyle, light); }
+
+    internal static Color TimerTextColor(Color c, bool card, float light)
+    {
+        // 深色胶囊始终保持亮字；透明样式在亮景改为深色字。
+        return card ? Blend(c, Color.White, light*.55f) : Blend(c, Color.FromArgb(7,16,29), light*.94f);
+    }
     public static readonly Color[] TimerPalette = {
         Color.Lime, Color.Cyan, Color.DeepSkyBlue, Color.Yellow,
         Color.FromArgb(255, 165, 0), Color.FromArgb(255, 68, 68), Color.White
@@ -478,7 +636,19 @@ public class CountdownOverlay : Form
     public static readonly string[] AnchorNames = { "左上角", "顶部居中", "右上角", "左下角", "右下角", "屏幕居中(准星下)" };
 
     public int FontSize = 28;
-    public int ActiveColorIndex = 0;
+    int activeColorIndex;
+    public int ActiveColorIndex
+    {
+        get { return activeColorIndex; }
+        set
+        {
+            if (activeColorIndex == value) return;
+            activeColorIndex = value;
+            hueMix = targetHueMix = 0;
+            sampleDelay = 0;
+        }
+    }
+    Color ActivePreset { get { return TimerPalette[((ActiveColorIndex % TimerPalette.Length) + TimerPalette.Length) % TimerPalette.Length]; } }
     public int AnchorIndex = 1;
     internal string DisplayDevice = "";
     Rectangle lastDisplay;
@@ -503,7 +673,12 @@ public class CountdownOverlay : Form
     public bool WaitingForSync;
     public bool FlashDim = false;
     public float PulseAlpha = 1.0f;       // 0.28..1.0 平滑正弦脉冲
-    public bool UseCardStyle = false;     // true=半透明深色圆角胶囊+进度条，false=高清纯数字
+    bool useCardStyle;
+    public bool UseCardStyle
+    {
+        get { return useCardStyle; }
+        set { if (useCardStyle != value) { useCardStyle = value; ResetContrast(); } }
+    }     // true=半透明深色圆角胶囊+进度条，false=高清纯数字
     public string ActiveLabel = "";
     public bool ShowEventPreview = false;
     public string EventPreviewText = "";
@@ -523,6 +698,7 @@ public class CountdownOverlay : Form
 
     public CountdownOverlay()
     {
+        contrastTimer.Tick += delegate { AdjustContrast(); };
         FormBorderStyle = FormBorderStyle.None;
         TopMost = true;
         ShowInTaskbar = false;
@@ -536,10 +712,10 @@ public class CountdownOverlay : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= 0x20;       // WS_EX_TRANSPARENT (鼠标穿透)
+            if (!positioning) cp.ExStyle |= 0x20; // WS_EX_TRANSPARENT
             cp.ExStyle |= 0x80000;    // WS_EX_LAYERED (32bpp 每像素 Alpha)
             cp.ExStyle |= 0x80;       // WS_EX_TOOLWINDOW
-            cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            if (!positioning) cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
             return cp;
         }
     }
@@ -596,12 +772,76 @@ public class CountdownOverlay : Form
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
+        ResetContrast();
         if (Visible)
         {
             if (!IsHandleCreated) CreateHandle();
             ApplyBoundsAndTopmost();
             RedrawLayered();
         }
+    }
+
+    // 临时副本参与鼠标命中，实际计时窗始终保持鼠标穿透。
+    internal bool PickPosition(Form owner, out Point offset)
+    {
+        offset = new Point(OffsetX, OffsetY);
+        using (var preview = new CountdownOverlay {
+            positioning = true, Cursor = Cursors.SizeAll, Text = "拖动倒计时，松开固定",
+            FontSize = FontSize, ActiveColorIndex = ActiveColorIndex, UseCardStyle = UseCardStyle,
+            TotalSeconds = TotalSeconds, RemainingSeconds = RemainingSeconds, WaitingForSync = WaitingForSync,
+            ActiveLabel = ActiveLabel, ServerText = ServerText, ShowEventPreview = ShowEventPreview,
+            EventPreviewText = EventPreviewText, ReserveCalibration = ReserveCalibration, CalibrationText = CalibrationText,
+            DisplayDevice = DisplayDevice, AnchorIndex = AnchorIndex, OffsetX = OffsetX, OffsetY = OffsetY })
+        {
+            preview.ComputeGeometry();
+            preview.Bounds = new Rectangle(preview.lastX, preview.lastY, preview.lastW, preview.lastH);
+            Point grip = Point.Empty;
+            bool moving = false;
+            preview.MouseDown += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right) { preview.DialogResult = DialogResult.Cancel; return; }
+                if (e.Button != MouseButtons.Left) return;
+                grip = e.Location;
+                moving = true;
+                preview.Capture = true;
+            };
+            preview.MouseMove += delegate(object sender, MouseEventArgs e)
+            {
+                if (!moving || !preview.Capture) return;
+                Point p = preview.PointToScreen(e.Location);
+                Rectangle area = preview.lastDisplay;
+                preview.Location = new Point(Math.Max(area.Left, Math.Min(area.Right-preview.Width, p.X-grip.X)),
+                    Math.Max(area.Top, Math.Min(area.Bottom-preview.Height, p.Y-grip.Y)));
+            };
+            Point chosen = offset;
+            preview.MouseUp += delegate(object sender, MouseEventArgs e)
+            {
+                if (!moving || e.Button != MouseButtons.Left) return;
+                moving = false;
+                chosen = preview.PositionOffset(preview.Location);
+                preview.DialogResult = DialogResult.OK;
+            };
+            preview.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) preview.DialogResult = DialogResult.Cancel;
+            };
+            bool restore = Visible;
+            try
+            {
+                if (restore) Hide();
+                if (preview.ShowDialog(owner) != DialogResult.OK) return false;
+                offset = chosen;
+                return true;
+            }
+            finally { if (restore && !IsDisposed) Visible = true; }
+        }
+    }
+
+    Point PositionOffset(Point position)
+    {
+        Point origin = AnchorOrigin(lastDisplay, lastW, lastH, AnchorIndex);
+        int shift = AnchorIndex == 3 || AnchorIndex == 4 ? 0 : calibrationHeight;
+        return new Point(position.X-origin.X, position.Y-origin.Y+shift);
     }
 
     void ComputeGeometry()
@@ -619,6 +859,15 @@ public class CountdownOverlay : Form
 
         int w = digitW;
         int h = padTop + digitH + padBot;
+        serverHeight = 0;
+        if (!string.IsNullOrEmpty(ServerText))
+        {
+            Size info = TextRenderer.MeasureText(ServerText, EnsurePreviewFont(), new Size(2000,1000),
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            serverHeight = info.Height + 3;
+            w = Math.Max(w, info.Width + padX*2 + 8);
+            h += serverHeight;
+        }
         calibrationHeight = 0;
         if (ReserveCalibration)
         {
@@ -655,7 +904,7 @@ public class CountdownOverlay : Form
         lastY = location.Y;
     }
 
-    internal static Point AnchorLocation(Rectangle scr, int w, int h, int anchor, int dx, int dy)
+    static Point AnchorOrigin(Rectangle scr, int w, int h, int anchor)
     {
         int sw = scr.Width;
         int sh = scr.Height;
@@ -670,8 +919,14 @@ public class CountdownOverlay : Form
             case 5: bx = scr.X + (sw - w) / 2; by = scr.Y + sh / 2 + 24; break;
             default: bx = scr.X + (sw - w) / 2; by = scr.Y + margin; break;
         }
-        return new Point(Math.Max(scr.Left, Math.Min(scr.Right - w, bx + dx)),
-                         Math.Max(scr.Top, Math.Min(scr.Bottom - h, by + dy)));
+        return new Point(bx, by);
+    }
+
+    internal static Point AnchorLocation(Rectangle scr, int w, int h, int anchor, int dx, int dy)
+    {
+        Point origin = AnchorOrigin(scr, w, h, anchor);
+        return new Point(Math.Max(scr.Left, Math.Min(scr.Right - w, origin.X + dx)),
+                         Math.Max(scr.Top, Math.Min(scr.Bottom - h, origin.Y + dy)));
     }
 
     public void ApplyBoundsAndTopmost()
@@ -693,8 +948,26 @@ public class CountdownOverlay : Form
         catch { }
     }
 
-    static void DrawSmoothOutlinedText(Graphics g, string text, Font f, Color fg, Color outline, RectangleF rc, StringFormat sf)
+    static double LinearChannel(byte channel)
     {
+        double c = channel/255.0;
+        return c <= .04045 ? c/12.92 : Math.Pow((c+.055)/1.055, 2.4);
+    }
+
+    internal static double RelativeLight(Color c)
+    {
+        return .2126*LinearChannel(c.R) + .7152*LinearChannel(c.G) + .0722*LinearChannel(c.B);
+    }
+
+    internal static Color ContrastOutline(Color fg)
+    {
+        // 黑白描边的对比度相等时，字色相对亮度约为 0.179。
+        return RelativeLight(fg) >= .179 ? Color.Black : Color.White;
+    }
+
+    void DrawSmoothOutlinedText(Graphics g, string text, Font f, Color fg, Color outline, RectangleF rc, StringFormat sf)
+    {
+        if (adaptive && !UseCardStyle) outline = ContrastOutline(fg);
         using (var ob = new SolidBrush(outline))
         {
             int[] dx = { -1, 1, 0, 0, -1, 1, -1, 1 };
@@ -722,8 +995,9 @@ public class CountdownOverlay : Form
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-                    int cidx = ((ActiveColorIndex % TimerPalette.Length) + TimerPalette.Length) % TimerPalette.Length;
-                    Color baseFg = TimerPalette[cidx];
+                    Color preset = ActivePreset;
+                    Color baseFg = UseCardStyle ? AdjustText(preset) : Blend(preset, AlternateColor(preset), hueMix);
+                    if (positioning) g.Clear(Color.FromArgb(150, 20, 45, 78));
                     float mul = Math.Max(0.25f, Math.Min(1.0f, PulseAlpha));
                     if (FlashDim && mul > 0.99f) mul = 0.35f;
                     int dAlpha = (int)Math.Round(255f * mul);
@@ -769,9 +1043,15 @@ public class CountdownOverlay : Form
 
                         bool hasPreview = ShowEventPreview && !string.IsNullOrEmpty(EventPreviewText);
                         if (calibrationHeight > 0 && !string.IsNullOrEmpty(CalibrationText))
-                            DrawSmoothOutlinedText(g, CalibrationText, EnsurePreviewFont(), Color.White, outline,
+                            DrawSmoothOutlinedText(g, CalibrationText, EnsurePreviewFont(), AdjustText(Color.White), outline,
                                 new RectangleF(4, padTop, w - 8, calibrationHeight), sf);
                         padTop += calibrationHeight;
+                        if (serverHeight > 0)
+                        {
+                            DrawSmoothOutlinedText(g, ServerText, EnsurePreviewFont(), AdjustText(Color.White), outline,
+                                new RectangleF(4, padTop, w-8, serverHeight), sf);
+                            padTop += serverHeight;
+                        }
                         int botMargin = UseCardStyle ? 10 : 2;
                         if (!string.IsNullOrEmpty(ActiveLabel))
                         {
@@ -784,7 +1064,7 @@ public class CountdownOverlay : Form
                             {
                                 Font pf = EnsurePreviewFont();
                                 float py = ly + lh;
-                                Color prevFg = Color.FromArgb(228, 226, 232, 240);
+                                Color prevFg = AdjustText(Color.FromArgb(228, 226, 232, 240));
                                 DrawSmoothOutlinedText(g, EventPreviewText, pf, prevFg, outline, new RectangleF(4, py, w - 8, Math.Max(14, h - py - botMargin)), sf);
                             }
                         }
@@ -793,7 +1073,7 @@ public class CountdownOverlay : Form
                             DrawSmoothOutlinedText(g, text, f, digitFg, outline, new RectangleF(0, padTop, w, cachedDigitH), sf);
                             Font pf = EnsurePreviewFont();
                             float py = padTop + cachedDigitH + 2;
-                            Color prevFg = Color.FromArgb(228, 226, 232, 240);
+                            Color prevFg = AdjustText(Color.FromArgb(228, 226, 232, 240));
                             DrawSmoothOutlinedText(g, EventPreviewText, pf, prevFg, outline, new RectangleF(4, py, w - 8, Math.Max(14, h - py - botMargin)), sf);
                         }
                         else
@@ -812,6 +1092,8 @@ public class CountdownOverlay : Form
     {
         if (disposing)
         {
+            contrastTimer.Dispose();
+            if (contrastFrame != null) { contrastFrame.Dispose(); contrastFrame = null; }
             if (cachedFont != null) { try { cachedFont.Dispose(); } catch { } cachedFont = null; }
             if (cachedLabelFont != null) { try { cachedLabelFont.Dispose(); } catch { } cachedLabelFont = null; }
             if (cachedPreviewFont != null) { try { cachedPreviewFont.Dispose(); } catch { } cachedPreviewFont = null; }

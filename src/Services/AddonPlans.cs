@@ -264,7 +264,7 @@ internal sealed partial class AddonLibrary
         if (!File.Exists(PlanFile))
         {
             book.Active="我的搭配";
-            book.All.Add(AddonPlan.Current(rows,book.Active));
+            book.All.Add(AddonPlan.Current(rows ?? Inventory(),book.Active));
             book.All.Add(new AddonPlan("原版体验"));
             return book;
         }
@@ -502,14 +502,39 @@ internal sealed partial class AddonLibrary
         }
     }
 
-    internal void Purge(Pack p)
+    // 确认框打开后仅校验所选包，确认后再独立读取一次。列表缓存不能授权删除。
+    internal string PreparePurge(Pack p)
     {
         string id=Validate(p);
         if (!p.Removed || p.Original!=null || File.Exists(Path.Combine(library,id+".origin")) || Directory.Exists(Path.Combine(live,id)) || Directory.Exists(Path.Combine(library,id)))
             throw new IOException("只能清理回收区中的独立导入项。");
         var contents=new HashSet<string>(Walk(p.Dir,0).Select(file=>file.Substring(p.Dir.Length+1)),StringComparer.OrdinalIgnoreCase);
-        if (!contents.SetEquals(p.Files) || contents.Any(x=>!Resource.IsMatch(x.Replace('\\','/'))) || Digest(p.Dir,contents)!=p.BinDigest)
-            throw new IOException("文件已被外部修改，请先检查回收区。");
+        const string changed="文件已被外部修改，请刷新并检查回收区。";
+        if (!contents.SetEquals(p.Files) || contents.Any(x=>!Resource.IsMatch(x.Replace('\\','/'))))
+            throw new IOException(changed);
+        if (p.BinFallbackDigest==null)
+        {
+            foreach (string file in contents)
+            {
+                Tuple<long,long> stamp;
+                string full=Path.Combine(p.Dir,file);
+                if (!p.Stamps.TryGetValue(file,out stamp) || new FileInfo(full).Length!=stamp.Item1 ||
+                    ChangeStamp(full)!=stamp.Item2) throw new IOException(changed);
+            }
+        }
+        string digest=Digest(p.Dir,contents);
+        if (p.BinFallbackDigest!=null && digest!=p.BinFallbackDigest) throw new IOException(changed);
+        return digest;
+    }
+
+    internal void Purge(Pack p,string confirmedDigest)
+    {
+        if (confirmedDigest==null || PreparePurge(p)!=confirmedDigest)
+            throw new IOException("回收项未校验或内容已变化，请刷新后重试。");
+        string id=Validate(p);
+        // 长文件校验期间也可能有新文件写入，删除前再核对一次目录。
+        if (!p.Files.SetEquals(Walk(p.Dir,0).Select(file=>file.Substring(p.Dir.Length+1))))
+            throw new IOException("回收项目录已变化，请刷新后重试。");
         Directory.Delete(p.Dir,true);
         foreach (string suffix in new[]{".name",".txt",".workshop",".star",".mix"}) File.Delete(Path.Combine(library,id+suffix));
     }

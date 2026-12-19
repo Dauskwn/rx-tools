@@ -69,6 +69,18 @@ public partial class MainForm
         "改善小窗口下的导航和卡片布局，加快设置页和关于页首次打开速度~" +
         "修复切出游戏或关闭热键后，按键宏可能仍按住目标键的问题";
 
+    const string Timer207Changes =
+        "自动倒计时支持分别编辑常规 17 分钟和 5K 18 分钟时间链，实战提醒跟随服务器模式切换~" +
+        "倒计时悬浮窗可拖动定位，自动倒计时可显示服务器和剩余局数~" +
+        "新增智能调色，数字与背景撞色时平滑换色，辅助文字随明暗调整~" +
+        "调整倒计时按钮位置，切换计时模式后悬浮窗开关仍在原处~" +
+        "新增 MIO 工坊资源检查，可筛选缺失或待更新的资源并打开对应工坊页面~" +
+        "加快美化包较多时打开回收区的速度~" +
+        "挤服助手显示重试保护等待状态，减少无效查询~" +
+        "新版本提醒移到侧栏，避免与进服提示轮播~" +
+        "高分屏可在设置中开启「增强界面清晰度」，重启后生效~" +
+        "关于与更新页支持按本机程序哈希查询卡巴斯基检测报告";
+
     const string Filter206Changes =
         "新增「画面滤镜」功能，支持自动提亮暗处场景、手动切换多套预设并对比效果；同步提供 Breach HUD 保护（实验），减轻体力条、角色名与血量过曝，并兼容 Magpie 等比放大~" +
         "自动进服查询间隔默认升级为 0.5 秒，更快识别满员弹窗并继续找空位（同服保留 30 秒冷却保护）；识屏不清时可结合游戏昵称核对在线名单防止加载期间重复连入，遇到密码错误、封禁或版本不兼容时自动停止并提示原因，同时禁止多开重复挤服~" +
@@ -79,6 +91,7 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.7|2026-12-20|" + Timer207Changes,
         "1.9.6|2026-12-18|" + Filter206Changes,
         "1.9.5|2026-12-16|" + FeedbackDiagFix205Changes,
         "1.9.4|2026-12-16|" + HardeningAndFeedback204Changes,
@@ -306,6 +319,11 @@ public partial class MainForm
         host.AutoScroll = true;
         host.BackColor = Color.White;
         page.Controls.Add(host);
+        navRail.UpdateRequested += delegate
+        {
+            SwitchNavPage("about");
+            host.AutoScrollPosition = Point.Empty;
+        };
 
         Font fBody = TrackFont("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
         Font fSmall = TrackFont("Microsoft YaHei UI", 9f, FontStyle.Regular);
@@ -381,6 +399,15 @@ public partial class MainForm
         btnReleases.SetBounds(x + 456, y, 168, 34);
         btnReleases.Click += delegate { TryOpenHttpUrl("https://github.com/Dauskwn/rx-tools/releases"); };
         host.Controls.Add(btnReleases);
+        y += 42;
+
+        var btnReport = new Button { Text = "卡巴斯基查验", FlatStyle = FlatStyle.Flat };
+        btnReport.FlatAppearance.BorderColor = Color.FromArgb(180, 205, 238);
+        btnReport.SetBounds(x + 2, y, 128, 34);
+        btnReport.Click += delegate { ShowOpenTip(); };
+        host.Controls.Add(btnReport);
+        AddAboutText(host, "查看本机程序的 SHA-256，可按哈希查询 OpenTip 报告。", x + 140, y + 6,
+            w - 144, fSmall, cBody, 24);
         y += 42;
 
         AddAboutText(host, "更新日志", x + 2, y, 120, fSmall, Color.FromArgb(110, 122, 140), 22);
@@ -492,6 +519,54 @@ public partial class MainForm
 
         host.AutoScrollMinSize = new Size(w + 40, y + 20);
         return page;
+    }
+
+    static string OpenTipUrl(string hash)
+    {
+        if (!Regex.IsMatch(hash ?? "", @"\A[0-9a-fA-F]{64}\z")) return "";
+        return "https://opentip.kaspersky.com/" + hash.ToUpperInvariant() + "/results";
+    }
+
+    void ShowOpenTip()
+    {
+        string hash;
+        try { hash = Sha256File(Application.ExecutablePath); }
+        catch (Exception ex)
+        {
+            Native.LogWarn("OpenTip", ex);
+            MessageBox.Show(this, "无法读取当前程序，请稍后重试。", "卡巴斯基查验");
+            return;
+        }
+        using (var f = new Form { Text = "卡巴斯基查验", ClientSize = new Size(620, 192),
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false, MaximizeBox = false, AutoScaleMode = AutoScaleMode.None, Font = Font })
+        {
+            var title = new Label { Text = "当前 EXE 的 SHA-256" };
+            title.SetBounds(16, 14, 586, 24);
+            var box = new TextBox { ReadOnly = true, Text = hash,
+                Font = TrackFont("Consolas", 10f, FontStyle.Regular) };
+            box.SetBounds(16, 40, 588, 28);
+            var note = new Label { Text = "点击查询后，浏览器会把上方哈希发给卡巴斯基 OpenTip，工具箱不会上传文件。\r\n报告仅供参考。若查不到报告，说明暂时没有可用的检测结果。" };
+            note.SetBounds(16, 76, 588, 58);
+            var copy = new Button { Text = "复制哈希" };
+            copy.SetBounds(16, 142, 110, 34);
+            copy.Click += delegate {
+                try { Clipboard.SetText(hash); copy.Text = "已复制"; }
+                catch (ExternalException) { box.Focus(); box.SelectAll(); copy.Text = "请按 Ctrl+C"; }
+            };
+            var query = new Button { Text = "在浏览器中查询" };
+            query.SetBounds(322, 142, 164, 34);
+            query.Click += delegate {
+                if (!TryOpenHttpUrl(OpenTipUrl(hash)))
+                    MessageBox.Show(f, "无法打开浏览器，请复制哈希到 opentip.kaspersky.com 查询。", f.Text);
+            };
+            var close = new Button { Text = "关闭", DialogResult = DialogResult.Cancel };
+            close.SetBounds(494, 142, 110, 34);
+            f.Controls.AddRange(new Control[] { title, box, note, copy, query, close });
+            f.CancelButton = close;
+            ThemeDialog(f);
+            f.ShowDialog(this);
+        }
     }
 
     void ShowUpdateHelp()
@@ -1586,17 +1661,18 @@ public partial class MainForm
                     else
                         SetUpdState("发现新版本 v" + ver + "（当前 " + AppInfo.APP_VERSION_NUM + "）", Color.FromArgb(20, 130, 70));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = true;
-                    updLatestNotes = notes;
-                    RenderChangelog();
-                    if (toast != null)
-                        toast.ShowText(belowMin ? ("发现必要更新 v" + ver + "，请前往“关于”页立即更新") : ("发现新版本 v" + ver + "，可在“关于”页查看详情"));
+                    SetNavActivity("about", true);
+                    navRail.SetUpdateNotice(ver, belowMin);
                 }
                 else
                 {
                     SetUpdState("已是最新版本（" + AppInfo.APP_VERSION_NUM + "）", Color.FromArgb(60, 110, 90));
                     if (btnUpdOpen != null) btnUpdOpen.Enabled = false;
-                    if (manual && !string.IsNullOrEmpty(notes)) updLatestNotes = notes;
+                    SetNavActivity("about", false);
+                    navRail.SetUpdateNotice(null, false);
                 }
+                updLatestNotes = notes;
+                RenderChangelog();
             });
         });
         updThread.IsBackground = true;

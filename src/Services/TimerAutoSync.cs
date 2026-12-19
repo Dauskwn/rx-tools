@@ -148,9 +148,11 @@ internal static class TimerAutoSync
         }
     }
 
+    internal const int NormalSeconds = 17 * 60, FiveKSeconds = 18 * 60;
+
     internal static int DurationSeconds(ServerRoundState state)
     {
-        return state != null && state.Is5KMode ? 1080 : 1020;
+        return state != null && state.Is5KMode ? FiveKSeconds : NormalSeconds;
     }
 
     internal static int RemainingSeconds(ServerRoundState state, long nowTicks, int offset)

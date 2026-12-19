@@ -26,6 +26,40 @@ public partial class MainForm
             && Program.ParseAfterUpdatePid(new string[] { "rx.exe", "--dev" }) == 0
             && Program.ParseAfterUpdatePid(new string[] { "rx.exe", "--after-update", "bad" }) == 0, "");
 
+        string localHash = Sha256File(Application.ExecutablePath);
+        chk("OpenTip 查询仅使用本机 EXE 的完整 SHA-256",
+            OpenTipUrl(localHash) == "https://opentip.kaspersky.com/" + localHash.ToUpperInvariant() + "/results"
+            && OpenTipUrl(localHash + "\n") == "" && OpenTipUrl(null) == ""
+            && OpenTipUrl(localHash.Substring(1)) == "" && OpenTipUrl(new string('x', 64)) == "", "");
+
+        using (var rail = new NavRail())
+        {
+            rail.Height = 600;
+            rail.SelectKey("join", false);
+            rail.SetUpdateNotice("1.9.7", false);
+            var notice = rail.Controls[0];
+            var view = (Button)notice.Controls[0];
+            var close = (Button)notice.Controls[1];
+            chk("更新提醒占用品牌区且不切换当前页面", notice.Visible && notice.Bottom <= 48
+                && rail.SelectedKey == "join" && view.Text.Contains("1.9.7") && close.Visible, "");
+            rail.FitWindow(780);
+            chk("窄侧栏保留更新入口及完整版本提示", view.Text == "更新" && !close.Visible
+                && view.AccessibleName.Contains("1.9.7") && notice.Right <= rail.Width, "");
+            rail.FitWindow(1200);
+            close.PerformClick();
+            rail.SetUpdateNotice("1.9.7", false);
+            chk("本次启动收起后同版本不再打扰", !notice.Visible, "");
+            rail.SetUpdateNotice("1.9.8", true);
+            chk("新版本重新提醒并标明必要更新", notice.Visible && view.Text.Contains("必要更新"), "");
+            rail.SelectKey("about", false);
+            rail.SetUpdateNotice("1.9.9", false);
+            chk("关于页查看时不重复提醒", !notice.Visible, "");
+            rail.SelectKey("join", false);
+            rail.SetUpdateNotice("2.0.0", false);
+            rail.SetUpdateNotice(null, false);
+            chk("已是最新版本时恢复品牌区", !notice.Visible, "");
+        }
+
         string updDir = Path.Combine(tmpDir, "upd_case");
         Directory.CreateDirectory(updDir);
         string exeF = Path.Combine(updDir, "RXToolbox.exe");

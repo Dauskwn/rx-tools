@@ -754,7 +754,14 @@ public static class Native
         }
     }
 
-    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] internal static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool IsValidDpiAwarenessContext(IntPtr context);
+    internal static readonly IntPtr GdiScaled = new IntPtr(-5);
+    internal static bool SupportsGdiScaling()
+    {
+        try { return IsValidDpiAwarenessContext(GdiScaled); }
+        catch (EntryPointNotFoundException) { return false; }
+    }
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT_API point);
 

@@ -33,6 +33,7 @@ public partial class MainForm
             ResetTimerFollow("");
             timerAutoServerAddr = "";
             timerScreen = "";
+            timerServerInfo = timerAdaptiveColor = timerShowEventPreview = timerUseCard = false;
             timerAutoSync = false;
             ignoredOnlineServers.Clear();
             serverStars.Clear();
@@ -44,6 +45,8 @@ public partial class MainForm
             srvSortAsc = true;
             bool hasTimerChains = false;
             bool hasCustomChain = false;
+            bool hasFiveKChain = false;
+            timerAutoNodes = new List<TimerChainNode>();
             bool hasHotkey8 = false;
             int loadedPresetIdx = activePresetIdx;
             int legacyWarnSec = -1;
@@ -55,6 +58,7 @@ public partial class MainForm
             filterError = "";
             ReleaseFilterKeys();
             StopFilter(false);
+            enhancedScaling = false;
             foreach (var entry in SettingsStore.Read(paths.Settings))
             {
                 string k = entry.Key;
@@ -66,6 +70,7 @@ public partial class MainForm
                 if (k == "HotkeysGameOnly") { hotkeysGameOnly = v == "1"; continue; }
                 if (k == "CrossDetails") { overlay.Details = CrossDetails.Decode(v); continue; }
                 if ((k.StartsWith("LastRound") || k.StartsWith("Join")) && joinAlerts.Read(k, v)) continue;
+                if (k == "EnhancedScaling") { enhancedScaling = v == "1"; continue; }
                 if (k == "StartupPage" && startupKeys.Contains(v)) { startupKey = v; continue; }
                 if (k == "AddonDualView") { addonDualView = v == "1"; continue; }
 
@@ -110,9 +115,18 @@ public partial class MainForm
                     timerAutoNodes = TimerChainPreset.DeserializeNodes(v);
                     continue;
                 }
+                if (k == "TimerAutoChain5K")
+                {
+                    hasFiveKChain = true;
+                    timerFiveKNodes = TimerChainPreset.DeserializeNodes(v);
+                    continue;
+                }
                 if (k == "TimerPresets") continue;
                 if (k == "TimerAutoServer") { timerAutoServerAddr = v; continue; }
                 if (k == "TimerScreen") { timerScreen = v.Length <= 64 ? v : ""; continue; }
+                if (k == "TimerServerInfo") { timerServerInfo = v == "1"; continue; }
+                // 旧版两个互斥选项可能以任意顺序出现。
+                if (k == "TimerSmartColor" || k == "TimerAdaptiveColor") { timerAdaptiveColor |= v == "1"; continue; }
                 if (k == "UpdateUrl") { updateUrl = v; continue; }
                 if (k == "IgnoredServer")
                 {
@@ -247,7 +261,6 @@ public partial class MainForm
                 else if (k == "TimerEventPreview")
                 {
                     timerShowEventPreview = (iv != 0);
-                    if (chkTimerEventPreview != null) chkTimerEventPreview.Checked = timerShowEventPreview;
                 }
                 else if (k == "NavCollapsed")
                 {
@@ -288,11 +301,11 @@ public partial class MainForm
                 {
                     timerAnchorIdx = iv;
                 }
-                else if (k == "TimerOffX" && iv >= -1000 && iv <= 1000)
+                else if (k == "TimerOffX" && Math.Abs((long)iv) <= CountdownOverlay.OffsetLimit)
                 {
                     timerOffX = iv;
                 }
-                else if (k == "TimerOffY" && iv >= -1000 && iv <= 1000)
+                else if (k == "TimerOffY" && Math.Abs((long)iv) <= CountdownOverlay.OffsetLimit)
                 {
                     timerOffY = iv;
                 }
@@ -348,6 +361,8 @@ public partial class MainForm
                 hkVk[4] = 0x7A;
                 hkMod[4] = 0x0002;
             }
+            // 旧版两种模式共用同一条链。仅首次升级复制，之后允许任一链单独清空。
+            if (!hasFiveKChain) timerFiveKNodes = timerAutoNodes.ConvertAll(n => n.Clone());
             if (hasTimerChains)
             {
                 migratedTimerPreset = TimerChainPreset.MigrateLegacyDefaultAnnotatedPreset(timerPresets, loadedCustomNodes);
@@ -355,7 +370,7 @@ public partial class MainForm
                     Native.Log("timer preset migrated: removed legacy 17:00 事件①");
                 activePresetIdx = (loadedPresetIdx >= 0 && loadedPresetIdx < timerPresets.Count)
                     ? loadedPresetIdx : (timerPresets.Count > 0 && loadedPresetIdx >= 0 ? 0 : -1);
-                if (hasCustomChain && loadedCustomNodes != null)
+                if (hasCustomChain && loadedCustomNodes != null && (!timerAutoSync || hasFiveKChain))
                 {
                     timerNodes = loadedCustomNodes;
                 }
@@ -378,11 +393,17 @@ public partial class MainForm
             }
             if (timerAutoSync)
             {
-                countdown.TotalSeconds = 1020;
+                countdown.TotalSeconds = TimerAutoSync.NormalSeconds;
                 if (nTimerMin != null) nTimerMin.Value = 17;
                 if (nTimerSec != null) nTimerSec.Value = 0;
-                LoadTimerNodesForAutoMode();
+                chainMode.SetSelectedSilent(0);
+                var current = GetTimerAutoRoundState();
+                editingFiveK = current != null && current.Is5KMode;
             }
+            chkTimerEventPreview.Checked = timerShowEventPreview;
+            chkTimerServerInfo.Checked = timerServerInfo;
+            chkTimerAdaptiveColor.Checked = timerAdaptiveColor;
+            chkTimerCard.Checked = timerUseCard;
             EvaluateCurrentTimeline();
             RebuildTimerPresetButtons();
             RefillTimerChainList();
@@ -481,6 +502,8 @@ public partial class MainForm
             ini.Set("TimerColor", timerColorIdx);
             ini.Set("TimerAnchor", timerAnchorIdx);
             ini.Set("TimerScreen", timerScreen);
+            ini.Set("TimerServerInfo", timerServerInfo ? 1 : 0);
+            ini.Set("TimerAdaptiveColor", timerAdaptiveColor ? 1 : 0);
             ini.Set("TimerOffX", timerOffX);
             ini.Set("TimerOffY", timerOffY);
             ini.Set("TimerUseCard", timerUseCard ? 1 : 0);
@@ -491,6 +514,7 @@ public partial class MainForm
             ini.Set("TimerEventPreview", timerShowEventPreview ? 1 : 0);
             ini.Set("TimerChains", TimerChainPreset.SerializePresets(timerPresets));
             ini.Set("TimerAutoChain", TimerChainPreset.SerializeNodes(timerAutoNodes));
+            ini.Set("TimerAutoChain5K", TimerChainPreset.SerializeNodes(timerFiveKNodes));
             ini.Set("TimerCustomChain", TimerChainPreset.SerializeNodes(timerNodes));
             ini.Set("JMode", JoinModeIdx);
             ini.Set("ServerSort", srvSortCol);
@@ -511,6 +535,7 @@ public partial class MainForm
             if (!string.IsNullOrEmpty(mySteamName))
                 ini.Set("MySteamName", mySteamName);
             ini.Set("ThemeMode", themeMode);
+            ini.Set("EnhancedScaling", enhancedScaling ? 1 : 0);
             ini.Set("CustomSampleVer", customSampleVer);
             if (!string.IsNullOrEmpty(updateUrl)) ini.Set("UpdateUrl", updateUrl);
             // 收藏轮询的勾选偏好；一个都没勾也要写（表示"用户就是要全不选"）

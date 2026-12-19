@@ -585,6 +585,7 @@ public partial class MainForm
             ToggleServerStar(SelectedAddr());
         });
         cmsSrv.Opening += delegate { pin.Text = serverStars.Contains(SelectedAddr()) ? "取消置顶" : "星标置顶"; };
+        cmsSrv.Items.Add("MIO 工坊资源检查…", null, delegate { ShowMioResources(null); });
         cmsSrv.Items.Add("复制选中服务器 IP:端口", null, delegate
         {
             string a = SelectedAddr();

@@ -293,7 +293,6 @@ public partial class MainForm
         if (it.SubItems[2].Text != mp) it.SubItems[2].Text = mp;
         it.SubItems[2].ForeColor = ThemePalette.TextSecondary;
         string details = (rname == "—" ? "" : rname + "\r\n") + (mp == "—" ? "" : mp + "  ·  ") + addr;
-        if (it.ToolTipText != details) it.ToolTipText = details;
 
         // 回合列（状态站中转缓存 + 本地秒推算）
         ApplySrvRoundSubItem(addr, it, rowBg, System.Diagnostics.Stopwatch.GetTimestamp());
@@ -344,7 +343,9 @@ public partial class MainForm
             }
             if (waiting || (!full && !eligible)) { fg = ThemePalette.Warning; bg = ThemePalette.WarningSoft; }
             boldCount = true;
+            details += "\r\n" + JoinSession.SlotHint(favCount[i], favMax[i], slotHasVip == 1, waiting);
         }
+        if (it.ToolTipText != details) it.ToolTipText = details;
         if (it.SubItems[5].Text != txt) it.SubItems[5].Text = txt;
         it.SubItems[5].ForeColor = fg;
         it.SubItems[5].BackColor = bg;
@@ -633,12 +634,19 @@ public partial class MainForm
                 string stTxt = (remCd > 0)
                     ? ((joinSession.RosterGuard ? "核对名单 " : "冷却保护 ") + remCd + "s · " + joinSession.LastEvent)
                     : (string.IsNullOrEmpty(joinSession.LastEvent) ? "正在等待空位…" : joinSession.LastEvent);
+                string hint = joinSession.PollHint(System.Diagnostics.Stopwatch.GetTimestamp());
+                if (hint.Length>0 && joinSession.WaitingForProtection) stTxt = hint + " · " + stTxt;
                 lblJoinHint.Text = string.Format(
                     "{0} · {1}\r\n已等待 {2} · 监测 {3} 台服务器 · 第 {4} 轮 · 查询成功 {5} 次 / 失败 {6} 次",
                     stTxt, JoinStopHint(), durStr, tCount, joinSession.Rounds, joinSession.OkCount, joinSession.FailCount);
                 return;
             }
-            lblJoinHint.Text = (nchk == 0 ? "先勾选至少一台服务器，再开始自动进服。" : "将通过 Steam 连接最先满足条件的服务器。")
+            string targetHint = nchk == 0 ? "先勾选至少一台服务器，再开始自动进服。" : "将通过 Steam 连接最先满足条件的服务器。";
+            if (ix >= 0 && ix < favCount.Length && favCount[ix] >= 0 && !string.IsNullOrEmpty(a))
+                targetHint = (serverRows[ix].Checked ? "已勾选 " : "未勾选 ") + GetTimerServerShortLabel(a)
+                    + " · " + favCount[ix] + "/" + favMax[ix] + " · "
+                    + JoinSession.SlotHint(favCount[ix], favMax[ix], slotHasVip == 1, HoldLastRound(a));
+            lblJoinHint.Text = targetHint
                 + "\r\n连接条件：" + vipTxt + " · 每 " + pollTxt + " · " + afterTxt
                 + (joinAlerts.Wait ? " · 最后一局不足 " + joinAlerts.WaitMinutes + " 分钟暂缓" : "");
             return;

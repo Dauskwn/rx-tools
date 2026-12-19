@@ -65,6 +65,32 @@ public class NavRail : Control
 
     Font fItem, fItemBold, fGroup, fBadge, fBrand;
     readonly Bitmap brandLogo;
+    // 在品牌区展示更新，避免占用导航项高度或与进服浮窗轮播。
+    readonly Panel updateNotice = new Panel { Visible = false };
+    readonly Button viewUpdate = new UpdateButton { Dock = DockStyle.Fill };
+    // 固定高度内逐行居中，避免默认按钮内边距把第二行或窄栏文字裁掉。
+    sealed class UpdateButton : Button
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Color bg = ClientRectangle.Contains(PointToClient(MousePosition)) ? ControlPaint.Dark(BackColor, .12f) : BackColor;
+            e.Graphics.Clear(bg);
+            string[] lines = Text.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                int h = Height / lines.Length;
+                TextRenderer.DrawText(e.Graphics, lines[i], Font, new Rectangle(0, i * h, Width, h), ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+                    | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            }
+            if (Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -2, -2), ForeColor, bg);
+        }
+    }
+    readonly Button dismissUpdate = new Button { Dock = DockStyle.Right, Width = 26, Text = "×", AccessibleName = "收起更新提醒" };
+    string noticeVersion;
+    bool noticeRequired;
+    public event EventHandler UpdateRequested;
 
     public NavRail()
     {
@@ -89,6 +115,48 @@ public class NavRail : Control
         fBrand = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
         tip.InitialDelay = 250;
         tip.AutoPopDelay = 8000;
+
+        foreach (Button button in new[] { viewUpdate, dismissUpdate })
+        {
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = 0;
+            button.ForeColor = Color.White;
+            button.Font = fItemBold;
+            button.Cursor = Cursors.Hand;
+            button.UseMnemonic = false;
+            updateNotice.Controls.Add(button);
+        }
+        tip.SetToolTip(dismissUpdate, "本次启动不再提醒此版本");
+        dismissUpdate.Click += delegate { updateNotice.Hide(); };
+        viewUpdate.Click += delegate { if (UpdateRequested != null) UpdateRequested(this, EventArgs.Empty); };
+        Controls.Add(updateNotice);
+        SizeChanged += delegate { LayoutUpdateNotice(); };
+    }
+
+    public void SetUpdateNotice(string version, bool required)
+    {
+        if (version == noticeVersion && required == noticeRequired) return;
+        noticeVersion = version;
+        noticeRequired = required;
+        if (string.IsNullOrEmpty(version) || SelectedKey == "about")
+        {
+            updateNotice.Hide();
+            return;
+        }
+        viewUpdate.BackColor = dismissUpdate.BackColor = required ? Color.FromArgb(169, 63, 12) : Color.FromArgb(29, 78, 216);
+        viewUpdate.AccessibleName = (required ? "查看必要更新 v" : "查看更新 v") + version;
+        tip.SetToolTip(viewUpdate, viewUpdate.AccessibleName + "，前往「关于与更新」");
+        LayoutUpdateNotice();
+        updateNotice.Show();
+    }
+
+    void LayoutUpdateNotice()
+    {
+        if (string.IsNullOrEmpty(noticeVersion)) return;
+        bool narrow = Width < ExpandedW;
+        updateNotice.SetBounds(5, 4, Math.Max(1, Width - 10), 40);
+        dismissUpdate.Visible = !narrow;
+        viewUpdate.Text = narrow ? "更新" : (noticeRequired ? "必要更新" : "发现新版本") + "\n查看更新 v" + noticeVersion;
     }
 
     public int PreferredWidth { get { return Collapsed ? CollapsedW : ExpandedW; } }
@@ -131,6 +199,7 @@ public class NavRail : Control
     public void SelectKey(string key, bool raiseEvent)
     {
         if (string.IsNullOrEmpty(key)) return;
+        if (key == "about") updateNotice.Hide();
         reveal=true;
         if (SelectedKey == key) { Invalidate(); return; }
         SelectedKey = key;
@@ -738,6 +807,7 @@ public class RxSegmentedControl : Control
 public class TimelineCanvas : Control
 {
     public bool AutoSync;
+    internal bool PreviewOnly;
     public int TotalSeconds = 1080;
     public int RemainingSeconds = 1080;
     public bool IsRunning = false;
@@ -878,7 +948,7 @@ public class TimelineCanvas : Control
 
         // 3. 当前实时进度游标
         if (!AutoSync || IsRunning) DrawCursor(g, trackY, trackH, padL, trackW);
-        string title = AutoSync ? (IsRunning ? "时间轴 · 随服务器同步" : "时间轴 · 等待同步")
+        string title = AutoSync ? (PreviewOnly ? "时间轴 · 仅预览" : IsRunning ? "时间轴 · 随服务器同步" : "时间轴 · 等待同步")
             : "拖动时间轴调整进度" + (n > 0 ? " · 点击标记查看事件" : "");
         TextRenderer.DrawText(g, title, fTag, new Rectangle(8, 2, w - 16, 14), ThemePalette.TextMuted,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
@@ -914,7 +984,7 @@ public class TimelineCanvas : Control
         int bestDist = 14;
         for (int i = 0; i < Nodes.Count && i < markerRects.Length; i++)
         {
-            if (markerRects[i].IsEmpty) continue;
+            if (!markerRects[i].Contains(pt)) continue;
             int midX = markerRects[i].X + markerRects[i].Width / 2;
             int d = Math.Abs(pt.X - midX);
             if (d < bestDist)
@@ -924,6 +994,23 @@ public class TimelineCanvas : Control
             }
         }
         return best;
+    }
+
+    void ClearTimelineTip()
+    {
+        if (lastTip.Length == 0) return;
+        lastTip = "";
+        if (IsHandleCreated) tip.Hide(this);
+        tip.SetToolTip(this, "");
+    }
+
+    internal void ResetInteraction()
+    {
+        ClearTimelineTip();
+        hoverNodeIdx = -1;
+        markerRects = new Rectangle[0];
+        if (draggingTrack) { draggingTrack = false; Capture = false; }
+        Cursor = Cursors.Default;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -945,16 +1032,12 @@ public class TimelineCanvas : Control
         if (hit != hoverNodeIdx)
         {
             hoverNodeIdx = hit;
-            string want = "";
+            ClearTimelineTip();
             if (hit >= 0 && Nodes != null && hit < Nodes.Count)
             {
                 TimerChainNode nd = Nodes[hit];
-                want = "#" + (hit + 1) + "  " + nd.FormatTimeRange() + "\r\n" + nd.FormatEffects();
-            }
-            if (want != lastTip)
-            {
-                lastTip = want;
-                tip.SetToolTip(this, want);
+                lastTip = "时间链事件 #" + (hit + 1) + "  " + nd.FormatTimeRange() + "\r\n" + nd.FormatEffects();
+                tip.SetToolTip(this, lastTip);
             }
             Invalidate();
         }
@@ -965,6 +1048,7 @@ public class TimelineCanvas : Control
     {
         if (!draggingTrack)
         {
+            ClearTimelineTip();
             if (hoverNodeIdx != -1) { hoverNodeIdx = -1; Invalidate(); }
             if (Cursor != Cursors.Default) Cursor = Cursors.Default;
         }
@@ -997,12 +1081,24 @@ public class TimelineCanvas : Control
     {
         if (draggingTrack && e.Button == MouseButtons.Left)
         {
+            ClearTimelineTip();
             draggingTrack = false;
             Capture = false;
             int hit = HitNode(e.Location);
             Cursor = (hit >= 0) ? Cursors.Hand : (InTrackHitArea(e.Location) ? Cursors.SizeWE : Cursors.Default);
         }
         base.OnMouseUp(e);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture && draggingTrack)
+        {
+            draggingTrack = false;
+            ClearTimelineTip();
+            Cursor = Cursors.Default;
+        }
+        base.OnMouseCaptureChanged(e);
     }
 
     protected override void Dispose(bool disposing)

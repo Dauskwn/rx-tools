@@ -9,6 +9,8 @@ using System.Windows.Forms;
 public partial class MainForm
 {
     RxSegmentedControl timerMode;
+    RxSegmentedControl chainMode;
+    Label chainModeTitle, chainModeHint;
     Button resetTimer, chainToggle, previewTimer, editNickname, defaultOffset;
     FlowLayoutPanel quickMinutes;
     bool chainOpen;
@@ -28,7 +30,7 @@ public partial class MainForm
             if (timerMode.SelectedIndex == 0) SelectAutoTimerPreset(false);
             else ApplyTimerPresetIndex(activePresetIdx, false);
         };
-        resetTimer = new Button { Text = "重置" };
+        resetTimer = new Button { Text = "重置", TabIndex = 3 };
         resetTimer.Click += delegate
         {
             countdown.Reset(false, TimerService.Now);
@@ -37,7 +39,7 @@ public partial class MainForm
         };
         defaultOffset = new Button { Text = "恢复默认校准" };
         defaultOffset.Click += delegate { timerCalibration.Clear(); nTimerAutoOffset.Value = 0; if (timerAutoSync) SyncTimerFromServerStatus(true); };
-        editNickname = new Button { AutoEllipsis = true, UseMnemonic = false };
+        editNickname = new Button { AutoEllipsis = true, UseMnemonic = false, TabIndex = 2 };
         editNickname.Click += delegate
         {
             string name = PromptText("修改游戏昵称", "用于自动查找你所在的服务器。", mySteamName);
@@ -58,6 +60,12 @@ public partial class MainForm
             };
             quickMinutes.Controls.Add(b);
         }
+        chainModeTitle = new Label { Text = "时间链", TextAlign = ContentAlignment.MiddleLeft };
+        chainMode = new RxSegmentedControl { Items = new[] { "跟随服务器", "常规 17:00", "5K 18:00" } };
+        chainMode.SelectedIndexChanged += delegate { SelectChainEditor(); };
+        chainModeHint = new Label { AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+        timerPresetTip.SetToolTip(chainMode, "切换下方编辑和模拟的时间链。实战提醒始终跟随服务器模式。");
+        p.Controls.AddRange(new Control[] { chainModeTitle, chainMode, chainModeHint });
         chainToggle = new Button();
         chainToggle.Click += delegate { chainOpen = !chainOpen; LayoutTimer(); };
         previewTimer = new Button { Text = "模拟播放…" };
@@ -93,14 +101,14 @@ public partial class MainForm
         };
         pTimer.Controls.Add(btnTimerStart);
 
-        btnTimerPause = new ToolActionButton();
+        btnTimerPause = new ToolActionButton { TabIndex = 2 };
         btnTimerPause.Text = "⏸ 暂停 (" + KeyName(8) + ")";
         btnTimerPause.Enabled = false;
         btnTimerPause.SetBounds(196, 6, 152, 38);
         btnTimerPause.Click += delegate { PauseOrResumeCountdown(); };
         pTimer.Controls.Add(btnTimerPause);
 
-        btnTimerVis = new Button();
+        btnTimerVis = new Button { TabIndex = 1 };
         btnTimerVis.Text = "显示悬浮窗 (" + KeyName(7) + ")";
         btnTimerVis.FlatStyle = FlatStyle.Flat;
         btnTimerVis.Cursor = Cursors.Hand;
@@ -243,20 +251,28 @@ public partial class MainForm
         lblTimerAutoOffsetUnit.SetBounds(410, 102, 22, 22);
         pTimer.Controls.Add(lblTimerAutoOffsetUnit);
 
-        chkTimerEventPreview = new CheckBox();
-        chkTimerEventPreview.Text = "显示事件预告";
-        chkTimerEventPreview.Checked = timerShowEventPreview;
-        chkTimerEventPreview.SetBounds(440, 100, 118, 24);
-        timerPresetTip.SetToolTip(chkTimerEventPreview, "开启后显示后续事件预告文字");
-        chkTimerEventPreview.CheckedChanged += delegate { OnTimerEventPreviewToggled(); };
-        pTimer.Controls.Add(chkTimerEventPreview);
+        chkTimerEventPreview = new CheckBox { Text = "事件预告", Checked = timerShowEventPreview };
+        chkTimerServerInfo = new CheckBox { Text = "服务器与剩余局数", Checked = timerServerInfo };
+        chkTimerAdaptiveColor = new CheckBox { Text = "智能调色", Checked = timerAdaptiveColor };
+        chkTimerCard = new CheckBox { Text = "胶囊背板", Checked = timerUseCard };
+        timerPresetTip.SetToolTip(chkTimerEventPreview, "显示接下来的事件和时间");
+        timerPresetTip.SetToolTip(chkTimerServerInfo, "自动倒计时时显示服务器和剩余局数，优先显示服务器备注");
+        timerPresetTip.SetToolTip(chkTimerAdaptiveColor, "数字与背景撞色时平滑换色。辅助文字自动调节明暗，胶囊背板下只提亮字色。");
+        timerPresetTip.SetToolTip(chkTimerCard, "显示半透明深色背板和底部进度条");
+        foreach (var option in new[] { chkTimerEventPreview, chkTimerServerInfo, chkTimerAdaptiveColor, chkTimerCard })
+        {
+            option.AutoSize = true;
+            option.Cursor = Cursors.Hand;
+            option.CheckedChanged += delegate { OnTimerDisplayChanged(); };
+            pTimer.Controls.Add(option);
+        }
 
         btnTimerAppearance = new Button();
         btnTimerAppearance.Text = "⚙ 悬浮窗设置…";
         btnTimerAppearance.FlatStyle = FlatStyle.Flat;
         btnTimerAppearance.Cursor = Cursors.Hand;
         btnTimerAppearance.SetBounds(pTimer.ClientSize.Width - 130, 98, 122, 28);
-        timerPresetTip.SetToolTip(btnTimerAppearance, "设置悬浮窗字号、默认颜色、屏幕位置、偏移与胶囊背板");
+        timerPresetTip.SetToolTip(btnTimerAppearance, "设置字号、默认颜色、显示器和位置，支持拖动定位");
         btnTimerAppearance.Click += delegate { ShowTimerAppearanceDialog(); };
         pTimer.Controls.Add(btnTimerAppearance);
 
@@ -271,6 +287,7 @@ public partial class MainForm
         {
             if (lvTimerChain != null && nodeIdx >= 0 && nodeIdx < lvTimerChain.Items.Count)
             {
+                if (!chainOpen) { chainOpen = true; LayoutTimer(); }
                 lvTimerChain.SelectedItems.Clear();
                 lvTimerChain.Items[nodeIdx].Selected = true;
                 lvTimerChain.Items[nodeIdx].Focused = true;
@@ -374,40 +391,65 @@ public partial class MainForm
 
         if (timerMode == null) return;
         timerMode.SetSelectedSilent(timerAutoSync ? 0 : 1);
-        timerMode.SetBounds(8, 6, 244, 34);
-        btnTimerAppearance.SetBounds(W - 144, 6, 136, 34);
-        chkTimerEventPreview.SetBounds(W - 274, 11, 122, 24);
+        chkTimerServerInfo.Enabled = timerAutoSync;
+        int buttonWidth = W < 820 ? 112 : 136;
+        btnTimerAppearance.SetBounds(W - 8 - buttonWidth, 6, buttonWidth, 34);
+        var options = new[] { chkTimerEventPreview, chkTimerServerInfo, chkTimerAdaptiveColor, chkTimerCard };
+        int free = btnTimerAppearance.Left - 8;
+        foreach (var option in options) free -= option.PreferredSize.Width;
+        // 窄窗口优先缩小间距和模式选择器，仍放不下时整组换行。
+        int gaps = options.Length + 1;
+        bool wrap = free < 196 + gaps * 8;
+        int gap = wrap ? Math.Max(0, Math.Min(20, (free + buttonWidth) / (options.Length - 1)))
+                       : Math.Max(8, Math.Min(20, (free - 216) / gaps));
+        timerMode.SetBounds(8, 6, wrap ? 244 : Math.Min(244, free - gap * gaps), 34);
+        int x = wrap ? 8 : 8 + free - gap * options.Length;
+        int extra = wrap ? 30 : 0;
+        foreach (var option in options)
+        {
+            Size size = option.PreferredSize;
+            option.Location = new Point(x, 23 + extra - size.Height / 2);
+            x += size.Width + gap;
+        }
         bool compact = H < 510 || chainOpen;
-        int hero = compact ? 72 : 123;
-        pTimerDiv1.SetBounds(8, 46, W - 16, 1);
+        int hero = (compact ? 72 : 123) - Math.Min(extra, compact ? 16 : 30);
+        pTimerDiv1.SetBounds(8, 46 + extra, W - 16, 1);
         lblTimerBig.Font = TrackFont("Consolas", compact ? 29f : 38f, FontStyle.Bold);
-        lblTimerBig.SetBounds(8, 51, 216, hero - 12);
-        lblTimerState.SetBounds(230, 53, W - 246, hero - 16);
-        int y = 48 + hero;
+        lblTimerBig.SetBounds(8, 51 + extra, 216, hero - 12);
+        lblTimerState.SetBounds(230, 53 + extra, W - 246, hero - 16);
+        int y = 48 + extra + hero;
         btnTimerStart.SetBounds(8, y, 178, 36);
-        btnTimerPause.SetBounds(194, y, 158, 36);
-        btnTimerVis.SetBounds(W - 178, y, 170, 36);
-        resetTimer.SetBounds(360, y, 90, 36);
+        // 两种模式下悬浮窗开关位置固定，修改昵称和重置靠右。
+        btnTimerVis.SetBounds(btnTimerStart.Right + 8, y, 170, 36);
         btnTimerPause.Visible = resetTimer.Visible = !timerAutoSync;
         int row = y + 50;
         foreach (Control c in new Control[] { lblTimerAutoSrv, cmbTimerAutoSrv, lblTimerAutoOffset, nTimerAutoOffset,
-            lblTimerAutoOffsetUnit, editNickname, defaultOffset }) c.Visible = timerAutoSync;
+            lblTimerAutoOffsetUnit, defaultOffset, chainModeTitle, chainMode, chainModeHint }) c.Visible = timerAutoSync;
+        editNickname.Visible = timerAutoSync && !NeedsTimerNickname();
         foreach (Control c in new Control[] { flpTimerPresets, btnTimerAddPreset, nTimerMin, nTimerSec, quickMinutes,
             pTimerPanel.Controls["presetLabel"], pTimerPanel.Controls["lblDurTitle"], pTimerPanel.Controls["lblDurSec"], pTimerPanel.Controls["lblDurMin"] }) c.Visible = !timerAutoSync;
         if (timerAutoSync)
         {
-            editNickname.SetBounds(194, y, Math.Min(320, W - 386), 36);
-            editNickname.Visible = !NeedsTimerNickname();
-            editNickname.Text = "昵称：" + (string.IsNullOrEmpty(mySteamName) ? "未填写" : mySteamName) + "  ·  修改";
+            int nicknameWidth = Math.Min(320, W - btnTimerVis.Right - 16);
+            editNickname.SetBounds(W - 8 - nicknameWidth, y, nicknameWidth, 36);
+            editNickname.Text = string.IsNullOrWhiteSpace(mySteamName) ? "填写游戏昵称…" : "修改昵称 · " + mySteamName;
             lblTimerAutoSrv.SetBounds(8, row + 4, 65, 24);
             cmbTimerAutoSrv.SetBounds(74, row, W - 349, 28);
             lblTimerAutoOffset.SetBounds(W - 260, row + 4, 48, 24);
             nTimerAutoOffset.SetBounds(W - 212, row, 62, 28);
             lblTimerAutoOffsetUnit.SetBounds(W - 145, row + 4, 22, 24);
             defaultOffset.SetBounds(W - 118, row - 2, 110, 30);
+            pTimerDiv2.SetBounds(8, row + 36, W - 16, 1);
+            row += 42;
+            chainModeTitle.SetBounds(8, row, 65, 32);
+            chainMode.SetBounds(74, row, 336, 32);
+            chainModeHint.SetBounds(424, row, W - 432, 32);
         }
         else
         {
+            btnTimerPause.SetBounds(btnTimerVis.Right + 8, y, 158, 36);
+            int resetWidth = Math.Min(90, W - btnTimerPause.Right - 16);
+            resetTimer.SetBounds(W - 8 - resetWidth, y, resetWidth, 36);
             pTimerPanel.Controls["presetLabel"].SetBounds(8, row + 5, 72, 22);
             flpTimerPresets.SetBounds(82, row - 3, W - 208, 38);
             btnTimerAddPreset.SetBounds(W - 118, row, 110, 30);
@@ -418,13 +460,14 @@ public partial class MainForm
             nTimerSec.SetBounds(170, row, 52, 26);
             pTimerPanel.Controls["lblDurSec"].SetBounds(226, row + 4, 22, 22);
             quickMinutes.SetBounds(256, row - 3, W - 264, 36);
+            pTimerDiv2.SetBounds(8, row + 39, W - 16, 1);
         }
-        pTimerDiv2.SetBounds(8, row + 39, W - 16, 1);
         timerTimeline.SetBounds(8, row + 48, W - 16, 62);
         int chainBarY = row + 118;
-        chainToggle.SetBounds(8, chainBarY, 154, 30);
-        chainToggle.Text = (chainOpen ? "收起事件" : "时间链事件") + " (" + timerNodes.Count + ") " + (chainOpen ? "▲" : "▼");
-        previewTimer.SetBounds(170, chainBarY, 106, 30);
+        int toggleWidth = chainOpen ? Math.Min(154, W - 470) : 154;
+        chainToggle.SetBounds(8, chainBarY, toggleWidth, 30);
+        chainToggle.Text = (chainOpen ? "收起事件" : "时间链事件") + " (" + EditorNodes.Count + ") " + (chainOpen ? "▲" : "▼");
+        previewTimer.SetBounds(chainToggle.Right + 8, chainBarY, 106, 30);
         lblTimerChainTitle.Visible = false;
         btnChainEdit.Visible = btnChainDel.Visible = btnChainClear.Visible = lvTimerChain.Visible = chainOpen;
         lblTimerHint.Visible = !chainOpen;
@@ -598,11 +641,12 @@ public partial class MainForm
 
     void AddTimerChainNode()
     {
+        var target = EditorNodes;
         TimerChainNode created = PromptTimerChainNode(null);
         if (created == null) return;
         lastAddedTriggerMode = created.TriggerMode;
-        timerNodes.Add(created);
-        timerNodes.Sort(TimerChainNode.CompareNodes);
+        target.Add(created);
+        target.Sort(TimerChainNode.CompareNodes);
         SyncCurrentNodesToActivePreset();
         EvaluateCurrentTimeline();
         RefillTimerChainList();
@@ -619,11 +663,12 @@ public partial class MainForm
             return;
         }
         int idx = lvTimerChain.SelectedIndices[0];
-        if (idx < 0 || idx >= timerNodes.Count) return;
-        TimerChainNode edited = PromptTimerChainNode(timerNodes[idx]);
+        var target = EditorNodes;
+        if (idx < 0 || idx >= target.Count) return;
+        TimerChainNode edited = PromptTimerChainNode(target[idx]);
         if (edited == null) return;
-        timerNodes[idx] = edited;
-        timerNodes.Sort(TimerChainNode.CompareNodes);
+        target[idx] = edited;
+        target.Sort(TimerChainNode.CompareNodes);
         SyncCurrentNodesToActivePreset();
         EvaluateCurrentTimeline();
         RefillTimerChainList();
@@ -640,8 +685,8 @@ public partial class MainForm
             return;
         }
         int idx = lvTimerChain.SelectedIndices[0];
-        if (idx < 0 || idx >= timerNodes.Count) return;
-        timerNodes.RemoveAt(idx);
+        if (idx < 0 || idx >= EditorNodes.Count) return;
+        EditorNodes.RemoveAt(idx);
         SyncCurrentNodesToActivePreset();
         EvaluateCurrentTimeline();
         RefillTimerChainList();
@@ -652,11 +697,13 @@ public partial class MainForm
 
     void ClearTimerChainNodes()
     {
-        if (timerNodes.Count == 0) return;
-        if (MessageBox.Show(this, "确定清空当前时间链中的所有事件？",
+        var target = EditorNodes;
+        if (target.Count == 0) return;
+        string name = timerAutoSync ? (editingFiveK ? "5K" : "常规") : "当前";
+        if (MessageBox.Show(this, "确定清空" + name + "时间链中的所有事件？",
                 "RX 工具箱", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
             return;
-        timerNodes.Clear();
+        target.Clear();
         SyncCurrentNodesToActivePreset();
         EvaluateCurrentTimeline();
         RefillTimerChainList();
@@ -669,12 +716,15 @@ public partial class MainForm
     {
         LayoutTimer();
         if (lvTimerChain == null) return;
-        int selIdx = (lvTimerChain.SelectedIndices.Count > 0) ? lvTimerChain.SelectedIndices[0] : -1;
+        timerTimeline.ResetInteraction();
+        bool sameChain = timerTimeline.Nodes == EditorNodes;
+        int selIdx = sameChain && lvTimerChain.SelectedIndices.Count > 0 ? lvTimerChain.SelectedIndices[0] : -1;
+        if (!sameChain) timerTimeline.SelectedNodeIndex = -1;
         lvTimerChain.BeginUpdate();
         lvTimerChain.Items.Clear();
-        for (int i = 0; i < timerNodes.Count; i++)
+        for (int i = 0; i < EditorNodes.Count; i++)
         {
-            TimerChainNode n = timerNodes[i];
+            TimerChainNode n = EditorNodes[i];
             var it = new ListViewItem((i + 1).ToString());
             it.UseItemStyleForSubItems = false;
             it.SubItems.Add(n.FormatTimeRange());
@@ -686,38 +736,44 @@ public partial class MainForm
             lvTimerChain.Items[selIdx].Selected = true;
         lvTimerChain.EndUpdate();
         UpdateTimerChainRowsState();
-        if (timerTimeline != null)
-        {
-            int effTot = Math.Max(1, countdown.TotalSeconds);
-            if (timerAutoSync && countdown.RemainingSeconds > effTot) effTot = countdown.RemainingSeconds;
-            timerTimeline.TotalSeconds = effTot;
-            timerTimeline.RemainingSeconds = countdown.RemainingSeconds;
-            timerTimeline.IsRunning = timerAutoSync ? HasLiveTime() : countdown.Running && !countdown.Paused;
-            timerTimeline.Nodes = timerNodes;
-            timerTimeline.Invalidate();
-        }
     }
 
     void UpdateTimerChainRowsState()
     {
         if (lvTimerChain == null) return;
-        bool activeClock = timerAutoSync ? HasLiveTime() && TimerAutoSync.PhaseLabel(GetTimerAutoRoundState(), System.Diagnostics.Stopwatch.GetTimestamp()).Length == 0
+        var round = timerAutoSync ? GetTimerAutoRoundState() : null;
+        bool live = timerAutoSync && HasLiveTime();
+        bool preview = live && editingFiveK != round.Is5KMode;
+        bool activeClock = timerAutoSync ? live && !preview && TimerAutoSync.PhaseLabel(round, System.Diagnostics.Stopwatch.GetTimestamp()).Length == 0
             : countdown.Running || countdown.RemainingSeconds != countdown.TotalSeconds;
+        if (timerAutoSync)
+        {
+            string mode = editingFiveK ? "5K" : "常规";
+            chainModeHint.Text = preview ? "仅编辑 · 实战使用 " + (round.Is5KMode ? "5K" : "常规") + " 时间链"
+                : live ? "正在使用 " + mode + " 时间链" : "等待同步 · 编辑 " + mode + " 时间链";
+        }
+        timerTimeline.AutoSync = timerAutoSync;
+        timerTimeline.PreviewOnly = preview;
+        timerTimeline.TotalSeconds = EditorDuration;
+        timerTimeline.RemainingSeconds = timerAutoSync && !activeClock ? EditorDuration : countdown.RemainingSeconds;
+        timerTimeline.IsRunning = timerAutoSync ? activeClock : countdown.Running && !countdown.Paused;
+        timerTimeline.Nodes = EditorNodes;
+        timerTimeline.Invalidate();
         Color rowBg = IsDark ? Color.FromArgb(13, 17, 23) : Color.White;
         Color txtNormal = IsDark ? Color.FromArgb(230, 237, 243) : Color.FromArgb(30, 41, 59);
         Color txtMuted = IsDark ? Color.FromArgb(139, 148, 158) : Color.FromArgb(110, 120, 134);
 
-        for (int i = 0; i < lvTimerChain.Items.Count && i < timerNodes.Count; i++)
+        for (int i = 0; i < lvTimerChain.Items.Count && i < EditorNodes.Count; i++)
         {
             ListViewItem it = lvTimerChain.Items[i];
-            TimerChainNode n = timerNodes[i];
+            TimerChainNode n = EditorNodes[i];
             it.BackColor = rowBg;
             for (int c = 0; c < 3; c++)
             {
                 it.SubItems[c].BackColor = rowBg;
                 it.SubItems[c].ForeColor = txtNormal;
             }
-            string stTxt = "待触发";
+            string stTxt = preview ? "仅预览" : "待触发";
             Color stFg = txtMuted;
             Color stBg = rowBg;
             bool boldSt = false;
@@ -934,16 +990,5 @@ public partial class MainForm
             if (lblTimerState.ForeColor != sc) lblTimerState.ForeColor = sc;
         }
         UpdateTimerChainRowsState();
-        if (timerTimeline != null)
-        {
-            int effTot = Math.Max(1, countdown.TotalSeconds);
-            if (timerAutoSync && countdown.RemainingSeconds > effTot) effTot = countdown.RemainingSeconds;
-            timerTimeline.AutoSync = timerAutoSync;
-            timerTimeline.TotalSeconds = timerAutoSync && !HasLiveTime() ? countdown.TotalSeconds : effTot;
-            timerTimeline.RemainingSeconds = countdown.RemainingSeconds;
-            timerTimeline.IsRunning = timerAutoSync ? HasLiveTime() : countdown.Running && !countdown.Paused;
-            timerTimeline.Nodes = timerNodes;
-            timerTimeline.Invalidate();
-        }
     }
 }

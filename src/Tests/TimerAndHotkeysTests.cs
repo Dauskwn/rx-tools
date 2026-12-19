@@ -18,10 +18,96 @@ using Windows.Storage.Streams;
 
 public partial class MainForm
 {
+    static float SampleTimerChannel(Bitmap frame, Rectangle window, float previous, Color? preset = null)
+    {
+        float brightness = previous, mix = previous;
+        CountdownOverlay.SampleBackground(frame, window, preset, ref brightness, ref mix);
+        return preset.HasValue ? mix : brightness;
+    }
+
     static void TestTimerAndHotkeys(Action<string, bool, string> chk)
     {
         {
             long tick = System.Diagnostics.Stopwatch.GetTimestamp();
+            var info = new ServerRoundState { ReceivedTicks = tick, RoundsLeft = 3, RoundPhase = "回合中" };
+            chk("倒计时只显示已识别的服务器，过期局数不沿用",
+                ServerCaption("", info, tick) == "" && ServerCaption("白菜服", info, tick) == "白菜服 · 剩 3 局"
+                && ServerCaption("白菜服", info, tick + 120L*System.Diagnostics.Stopwatch.Frequency).EndsWith("未知"), "");
+            info.RoundsLeft = 0;
+            chk("倒计时零剩余局为最后一局", ServerCaption("白菜服", info, tick).EndsWith("最后一局"), "");
+            info.RoundPhase = "回合结束";
+            chk("最后一局已结束", ServerCaption("白菜服", info, tick).EndsWith("已结束"), "");
+            float level = 0;
+            bool smooth = true;
+            foreach (float target in new float[] { 1, 0 })
+            {
+                for (int step = 0; step < 30; step++)
+                {
+                    float next = CountdownOverlay.EaseLight(level, target);
+                    smooth &= Math.Abs(next-level) < .19f && Math.Abs(target-next) <= Math.Abs(target-level);
+                    level = next;
+                }
+                smooth &= level == target;
+            }
+            chk("倒计时背景调色双向平滑收敛", smooth, "");
+            float fast = 0;
+            for (int i = 0; i < 6; i++) fast = CountdownOverlay.EaseLight(fast, 1);
+            chk("倒计时突变六帧跟进九成，小变化缓动", fast > .9f && CountdownOverlay.EaseLight(0, .1f) < .025f, "");
+            using (var frame = new Bitmap(168, 68))
+            {
+                var window = new Rectangle(4, 4, 160, 60);
+                using (var g = Graphics.FromImage(frame))
+                {
+                    g.Clear(Color.White);
+                    g.FillRectangle(Brushes.Black, window);
+                    chk("倒计时四周亮，忽略自身深色背板", SampleTimerChannel(frame, window, 0) == 1, "");
+                    g.FillRectangle(Brushes.Black, 0, 0, 84, 68);
+                    chk("倒计时黑白分区回到原色", SampleTimerChannel(frame, window, 1) == 0, "");
+                    g.Clear(Color.Black);
+                    g.FillRectangle(Brushes.White, 0, 0, 160, 60);
+                    chk("倒计时贴左上角只采下边和右边", SampleTimerChannel(frame, new Rectangle(0,0,160,60), 1) == 0, "");
+                    g.Clear(Color.FromArgb(149,149,149));
+                    chk("倒计时微小亮度变化保持目标", SampleTimerChannel(frame, window, .5f) == .5f, "");
+                    bool swaps = true;
+                    foreach (Color preset in CountdownOverlay.TimerPalette)
+                    {
+                        g.Clear(preset);
+                        swaps &= SampleTimerChannel(frame, window, 0, preset) == 1;
+                        g.Clear(CountdownOverlay.AlternateColor(preset));
+                        swaps &= SampleTimerChannel(frame, window, 1, preset) == 0;
+                    }
+                    chk("智能变色七种预设同色避让，遇备用色恢复", swaps, "");
+                    g.Clear(Color.White);
+                    float brightness = 0, mix = 1;
+                    CountdownOverlay.SampleBackground(frame, window, Color.Lime, ref brightness, ref mix);
+                    chk("智能调色白底恢复绿字并同步压暗辅助文字", brightness == 1 && mix == 0, "");
+                    chk("白底保留荧光绿，仅白字换色", SampleTimerChannel(frame, window, 1, Color.Lime) == 0
+                        && SampleTimerChannel(frame, window, 0, Color.White) == 1, "");
+                    g.Clear(Color.FromArgb(0,145,0));
+                    chk("深绿底已有亮度差，保留荧光绿", SampleTimerChannel(frame, window, 1, Color.Lime) == 0, "");
+                    g.Clear(Color.FromArgb(255,175,175));
+                    chk("粉底亮红换黄无对比收益，保留原色", SampleTimerChannel(frame, window, 0, CountdownOverlay.TimerPalette[5]) == 0, "");
+                    g.Clear(Color.FromArgb(185,185,185));
+                    chk("浅灰底白字亮度差不足时换色", SampleTimerChannel(frame, window, 0, Color.White) == 1, "");
+                    g.Clear(Color.Black);
+                    g.FillRectangle(Brushes.Lime, 0, 0, 40, 68);
+                    chk("局部绿光占约三成时不反复切色", SampleTimerChannel(frame, window, 0, Color.Lime) == 0
+                        && SampleTimerChannel(frame, window, 1, Color.Lime) == 1, "");
+                    g.Clear(CountdownOverlay.AlternateColor(Color.Lime));
+                    g.FillRectangle(Brushes.Lime, 0, 0, 84, 68);
+                    chk("原色与备用色各半时保留原色", SampleTimerChannel(frame, window, 0, Color.Lime) == 0, "");
+                }
+            }
+            double minimum = 21;
+            foreach (Color preset in CountdownOverlay.TimerPalette)
+                for (int i = 0; i <= 100; i++)
+                {
+                    Color text = CountdownOverlay.TimerTextColor(preset, false, i/100f);
+                    double fg = CountdownOverlay.RelativeLight(text)+.05;
+                    double bg = CountdownOverlay.RelativeLight(CountdownOverlay.ContrastOutline(text))+.05;
+                    minimum = Math.Min(minimum, Math.Max(fg,bg)/Math.Min(fg,bg));
+                }
+            chk("倒计时各色渐变时字色与描边理论对比度至少 4.5", minimum >= 4.5, minimum.ToString("F2"));
             var cal = new TimerAutoSync.Calibration();
             var sample = new ServerRoundState { ReceivedTicks = tick, RoundTimeLeft = 500, RoundPhase = "回合中", RoundsLeft = 1 };
             cal.Observe("a", sample, tick);

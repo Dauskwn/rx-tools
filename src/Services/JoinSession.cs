@@ -126,10 +126,15 @@ internal sealed class JoinSession
         return likelyLoading;
     }
 
-    internal bool CanLaunch(string address, long now)
+    internal long RetryDeadline(string address)
     {
         long until;
-        return !retryAfter.TryGetValue(address, out until) || now >= until;
+        return retryAfter.TryGetValue(address, out until) ? until : 0;
+    }
+
+    internal bool CanLaunch(string address, long now)
+    {
+        return now >= RetryDeadline(address);
     }
 
     internal static bool IsRetryDialog(string dialog)
@@ -158,6 +163,20 @@ internal sealed class JoinSession
     internal enum WaitReason { Slots, Checking, Restart, Outcome, Retry }
     internal WaitReason Waiting;
 
+    long nextEligible;
+    int missingSlots;
+    internal bool WaitingForProtection { get { return nextEligible!=0; } }
+    internal string PollHint(long now)
+    {
+        if (Waiting != WaitReason.Slots || !Watching || CooldownUntilTicks!=0) return "";
+        if (nextEligible > now)
+        {
+            int seconds=(int)Math.Ceiling((nextEligible-now)/(double)System.Diagnostics.Stopwatch.Frequency);
+            return "同服保护剩余 " + seconds + " 秒";
+        }
+        return missingSlots>0 ? "还差 " + missingSlots + " 个空位" : "";
+    }
+
     internal string Summary()
     {
         if (!Active) return "未启动";
@@ -170,12 +189,16 @@ internal sealed class JoinSession
             case WaitReason.Restart: return "等待重启";
             case WaitReason.Outcome: return "5K 等待结局";
             case WaitReason.Retry: return "查询重试中";
-            default: return "等待空位";
+            default:
+                string hint=PollHint(System.Diagnostics.Stopwatch.GetTimestamp());
+                return hint.Length==0 ? "等待空位" : hint;
         }
     }
 
-    internal void SetWatchResult(int total, int held, int overtime, int syncing, int bestFree)
+    internal void SetWatchResult(int total, int held, int overtime, int syncing, int bestFree, int minFree=1, long protectedUntil=0)
     {
+        nextEligible=protectedUntil;
+        missingSlots=bestFree>0 && held==0 && syncing==0 ? Math.Max(0,minFree-bestFree) : 0;
         Waiting = total > 0 && overtime == total ? WaitReason.Outcome
             : total > 0 && held == total ? WaitReason.Restart
             : syncing > 0 && held + syncing == total ? WaitReason.Checking
@@ -213,6 +236,7 @@ internal sealed class JoinSession
             if (same) return;
         }
         TargetVersion++;
+        nextEligible=0; missingSlots=0;
         if (Watching && CooldownUntilTicks == 0) { Waiting = WaitReason.Slots; LastEvent = ""; }
         Targets.Clear();
         Targets.AddRange(next);
@@ -260,6 +284,7 @@ internal sealed class JoinSession
 
     internal void StartWatch()
     {
+        nextEligible=0; missingSlots=0;
         Interlocked.Increment(ref Generation);
         Interlocked.Exchange(ref InFlight, 0);
         Interlocked.Exchange(ref Claimed, 0);
@@ -292,6 +317,7 @@ internal sealed class JoinSession
 
     internal void ResumeWatch()
     {
+        nextEligible=0; missingSlots=0;
         RosterGuard = false;
         CooldownUntilTicks = 0;
         CooldownExtended = false;
@@ -350,6 +376,15 @@ internal sealed class JoinSession
             case 3: return 500;
             default: return 1000;
         }
+    }
+
+    internal static string SlotHint(int players, int capacity, bool vip, bool hold)
+    {
+        if (capacity <= 0 || players < 0 || players > capacity) return "人数待确认";
+        if (players == capacity) return "满员";
+        int need = SlotMinFreeForVip(vip) - (capacity - players);
+        if (need > 0) return "预留位，还差 " + need + " 个空位";
+        return hold ? "最后一局暂缓" : "可尝试进服";
     }
 
     internal static bool IsSlotAvailable(int players, int maxPlayers, int minFreeSlots)

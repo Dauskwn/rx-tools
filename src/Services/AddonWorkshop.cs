@@ -11,6 +11,7 @@ internal sealed partial class AddonLibrary
     {
         internal string FileName, Id, Title, Origin, Problem, Metadata;
         internal long Bytes;
+        internal bool IndexReadable;
         internal int Models, Materials, Sounds, Other;
         internal readonly ImportReport Excluded=new ImportReport();
         internal int Count { get { return Models+Materials+Sounds; } }
@@ -150,6 +151,7 @@ internal sealed partial class AddonLibrary
                 if (input.Length<sizeOnDisk || input.ReadByte()==0) tail=4;
             }
             if (tail!=4 && tail!=0) throw new InvalidDataException("GMA 清单与文件长度不符。");
+            info.IndexReadable = total > 0;
             if (info.Count==0) info.Problem="无可导入资源";
             else if (info.Bytes>MaxPack) info.Problem="静态资源超过 2 GB";
             else if (info.Count>10000) info.Problem="资源超过 1 万个";
@@ -174,20 +176,43 @@ internal sealed partial class AddonLibrary
         return Directory.Exists(path) && (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0;
     }
 
-    internal List<WorkshopItem> Workshop(Func<bool> cancelled)
+    string WorkshopRoot()
+    {
+        var game=Directory.GetParent(live);
+        var common=game.Parent==null ? null : game.Parent.Parent;
+        var root=common==null ? null : common.Parent;
+        if (root==null || !common.Name.Equals("common",StringComparison.OrdinalIgnoreCase)
+            || !root.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase)) return null;
+        string workshop=Path.Combine(root.FullName,"workshop");
+        return PlainFolder(workshop) ? workshop : null;
+    }
+
+    internal string SteamWorkshopState()
+    {
+        try
+        {
+            string root=WorkshopRoot();
+            if (root!=null) return ReadSmall(Path.Combine(root,"appworkshop_4000.acf"),4194304);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return null;
+    }
+
+    internal List<WorkshopItem> Workshop(Func<bool> cancelled, HashSet<string> onlyIds=null)
     {
         var result=new List<WorkshopItem>();
         var found=new HashSet<string>();
         var game=Directory.GetParent(live);
-        var common=game.Parent==null ? null : game.Parent.Parent;
-        var root=common==null ? null : common.Parent;
-        if (root!=null && common.Name.Equals("common",StringComparison.OrdinalIgnoreCase) && root.Name.Equals("steamapps",StringComparison.OrdinalIgnoreCase))
+        string workshop=WorkshopRoot();
+        if (workshop!=null)
         {
-            string workshop=Path.Combine(root.FullName,"workshop"),content=Path.Combine(workshop,"content"),app=Path.Combine(content,"4000");
-            if (PlainFolder(workshop) && PlainFolder(content) && PlainFolder(app))
+            string content=Path.Combine(workshop,"content"),app=Path.Combine(content,"4000");
+            if (PlainFolder(content) && PlainFolder(app))
                 foreach (string dir in Directory.EnumerateDirectories(app))
                 {
                     if (cancelled()) return result;
+                    if (onlyIds!=null && !onlyIds.Contains(Path.GetFileName(dir))) continue;
                     if (!Regex.IsMatch(Path.GetFileName(dir),"^[0-9]{1,20}$") || !PlainFolder(dir)) continue;
                     foreach (string file in Directory.EnumerateFiles(dir))
                     {
@@ -195,11 +220,11 @@ internal sealed partial class AddonLibrary
                         if (!LegacyGma(file) && !file.EndsWith(".gma",StringComparison.OrdinalIgnoreCase)) continue;
                         var item=InspectGma(file,LegacyGma(file)?"旧版工坊":"工坊目录");
                         result.Add(item);
-                        if (item.Problem==null) found.Add(item.Id);
+                        if (onlyIds!=null ? item.IndexReadable : item.Problem==null) found.Add(item.Id);
                     }
                 }
         }
-        foreach (string file in Directory.EnumerateFiles(live,"*.gma"))
+        if (onlyIds==null) foreach (string file in Directory.EnumerateFiles(live,"*.gma"))
         {
             if (cancelled()) return result;
             result.Add(InspectGma(file,"本地插件"));
@@ -210,7 +235,7 @@ internal sealed partial class AddonLibrary
             {
                 if (cancelled()) return result;
                 string id=WorkshopId(file);
-                if (id.Length>0 && !found.Contains(id)) result.Add(InspectGma(file,"游戏缓存"));
+                if (id.Length>0 && (onlyIds==null || onlyIds.Contains(id)) && !found.Contains(id)) result.Add(InspectGma(file,"游戏缓存"));
             }
         return result.OrderBy(x=>x.Problem!=null).ThenBy(x=>x.Title,StringComparer.CurrentCultureIgnoreCase).ToList();
     }

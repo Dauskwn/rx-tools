@@ -243,6 +243,36 @@ internal static class AddonTests
         var hit=items.Find(x=>x.Matches("https://steamcommunity.com/sharedfiles/filedetails/?id=1234567890&l=schinese"));
         check("工坊清单按 ID 优先工坊目录，隔离损坏文件和旧缓存",items.Count==3 && hit!=null && hit.Sounds==1 && hit.Bytes==9 && hit.Other==1 &&
             items.Exists(x=>x.Id=="888" && x.Problem!=null) && !Directory.Exists(Path.Combine(game,"RXAddonManager")),"");
+        const string manifest="[{'PublishedFileId':'1234567890','Title':'测试资源'},{'PublishedFileId':'1234567890'},"
+            +"{'PublishedFileId':'888'},{'PublishedFileId':'999'},{'PublishedFileId':'777'}]";
+        var resources=MioWorkshop.Parse(manifest.Replace('\'','"'));
+        MioWorkshop.Check(resources,lib,()=>false);
+        check("工坊检查区分损坏、缺失、缓存和已安装，不自动导入",resources.Count==4 &&
+            resources.Find(x=>x.Id=="1234567890").Found && resources.Find(x=>x.Id=="999").Found &&
+            resources.Find(x=>x.Id=="888").Detail.Contains("读取失败") &&
+            resources.Find(x=>x.Id=="777").Detail.StartsWith("未找到") && !resources[0].Found &&
+            !Directory.Exists(Path.Combine(game,"RXAddonManager")),"");
+        foreach (string malformed in new[]{"[]","[{}]","[{'PublishedFileId':'../999'}]","[{'PublishedFileId':'1&x=2'}]"})
+        {
+            bool invalidList=false;
+            try { MioWorkshop.Parse(malformed.Replace('\'','"')); } catch(InvalidDataException) { invalidList=true; }
+            check("工坊异常清单不生成外链 "+malformed,invalidList,"");
+        }
+        string state=("'AppWorkshop' { 'WorkshopItemsInstalled' { '1234567890' { 'manifest' '111' } '999' { 'manifest' '-1' } } "+
+            "'WorkshopItemDetails' { '1234567890' { 'latest_manifest' '222' } '999' { 'latest_manifest' '333' } } }").Replace('\'','"');
+        check("Steam 更新仅比较同项目有效清单号",MioWorkshop.PendingUpdates(state).SetEquals(new[]{"1234567890"}) &&
+            MioWorkshop.PendingUpdates(state.Replace("222","111")).Count==0 &&
+            MioWorkshop.PendingUpdates(state.TrimEnd('}')).Count==0,"");
+        string statePath=Path.Combine(root,@"workshop\appworkshop_4000.acf");
+        File.WriteAllText(statePath,state);
+        MioWorkshop.Check(resources,lib,()=>false);
+        check("已安装但 Steam 清单落后单独提示",resources.Exists(x=>x.Id=="1234567890" && !x.Found &&
+            x.Detail.Contains("待更新") && x.Link=="https://steamcommunity.com/sharedfiles/filedetails/?id=1234567890"),"");
+        string report=MioWorkshop.IssueReport(resources);
+        check("复制清单只包含异常项与工坊链接，不暴露本机路径",report.Contains("测试资源") &&
+            report.Contains("?id=1234567890") && report.Contains("?id=888") && report.Contains("?id=777") &&
+            !report.Contains("?id=999") && !report.Contains(temp),"");
+        File.Delete(statePath);
         int count=lib.Import(gma);
         var p=lib.Scan()[0];
         check("GMA 仅复制静态资源，保留来源且默认禁用",count==1 && !p.Active && p.Name=="工坊测试" && p.Files.Count==1 &&
@@ -278,7 +308,7 @@ internal static class AddonTests
         lib.UpdatePack(changed,newer);
         var revised=lib.Scan().Find(x=>x.Id==p.Id); var backup=lib.Scan(true)[0];
         check("跨工坊替换保留收藏，回收区记录旧来源",revised.Favorite && revised.WorkshopId=="456" && backup.WorkshopId==p.WorkshopId && backup.SourceStatus!=null,"");
-        lib.Purge(backup);
+        lib.Purge(backup,lib.PreparePurge(backup));
         string plain=Path.Combine(temp,"regular"); Directory.CreateDirectory(Path.Combine(plain,"sound"));
         File.WriteAllText(Path.Combine(plain,@"sound\plain.wav"),"ok"); lib.UpdatePack(revised,plain);
         check("普通包替换不继承来源，删除旧副本清理来源元数据",lib.Scan().Find(x=>x.Id==p.Id).WorkshopId==null && lib.Scan(true)[0].WorkshopId=="456" &&
@@ -528,9 +558,27 @@ internal static class AddonTests
         string edited=Path.Combine(pendingDelete.Dir,"sound","voice.ogg");
         var beforeEdit=File.GetLastWriteTimeUtc(edited);
         File.WriteAllText(edited,"other"); File.SetLastWriteTimeUtc(edited,beforeEdit); blocked=false;
-        try { lib.Purge(pendingDelete); } catch (IOException) { blocked=true; }
+        try { lib.PreparePurge(pendingDelete); } catch (IOException) { blocked=true; }
         check("确认清理前发现同名同长度文件被修改时保留回收项",blocked && File.ReadAllText(edited)=="other","");
-        lib.Purge(lib.Scan(true)[0]);
+        pendingDelete=lib.Scan(true)[0];
+        string proof=lib.PreparePurge(pendingDelete);
+        blocked=false;
+        try { lib.Purge(pendingDelete,null); } catch (IOException) { blocked=true; }
+        check("未经确认不能彻底删除回收项",blocked && File.Exists(edited),"");
+        File.WriteAllText(edited,"after"); File.SetLastWriteTimeUtc(edited,beforeEdit);
+        blocked=false;
+        try { lib.Purge(pendingDelete,proof); } catch (IOException) { blocked=true; }
+        check("确认框打开后再次替换同长度文件也阻止删除",blocked && File.ReadAllText(edited)=="after","");
+        pendingDelete=lib.Scan(true)[0];
+        proof=lib.PreparePurge(pendingDelete);
+        string extra=Path.Combine(pendingDelete.Dir,"sound","extra.ogg");
+        File.WriteAllText(extra,"added");
+        blocked=false;
+        try { lib.Purge(pendingDelete,proof); } catch (IOException) { blocked=true; }
+        check("回收项新增文件后保留整个目录",blocked && File.Exists(edited) && File.Exists(extra),"");
+        File.Delete(extra);
+        pendingDelete=lib.Scan(true)[0];
+        lib.Purge(pendingDelete,lib.PreparePurge(pendingDelete));
         check("清理回收项不影响已启用及未托管目录",lib.Scan(true).Count==0 && Directory.Exists(Path.Combine(live,b)) && Directory.Exists(Path.Combine(live,"manual")),"");
         var update=Path.Combine(temp,"new-sound"); Directory.CreateDirectory(Path.Combine(update,"sound"));
         File.WriteAllText(Path.Combine(update,"sound","voice.ogg"),"v2");

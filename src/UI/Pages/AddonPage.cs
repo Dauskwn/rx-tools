@@ -652,7 +652,7 @@ public partial class MainForm
                             }
                         }
                         packs=removed ? lib.Scan(true) : edit!=null || recovered ? lib.Scan() : lib.Browse(previous);
-                        next=lib.LoadPlans(removed ? lib.Inventory() : packs);
+                        next=lib.LoadPlans(removed ? null : packs);
                     }
                 }
                 catch (Exception ex) { errors.Add(ex.Message); }
@@ -885,6 +885,7 @@ public partial class MainForm
             menu.Items.Add("托管已有美化包…",null,delegate { ChooseAdoption(false,null); }).Enabled=book!=null && !inBin;
             menu.Items.Add("使用须知",null,delegate { owner.ShowAddonNotice(owner,false); });
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("MIO 工坊资源检查…",null,delegate { owner.ShowMioResources(game); }).Enabled=!busy;
             menu.Items.Add("自动扫描游戏目录…",null,delegate { ScanGameDirectories(); });
             menu.Items.Add("手动选择游戏目录…",null,delegate {
                 if (!Discard()) return;
@@ -958,7 +959,8 @@ public partial class MainForm
         {
             bool purge=action==BatchAction.Purge, restore=action==BatchAction.Restore;
             if (busy || inBin!=(restore || purge) || packs.Length==0 || !Discard()) return;
-            using (var dialog=owner.AddonWindow(purge?"批量彻底删除":restore?"批量恢复":"批量卸载",530,360))
+            var confirmed=new Dictionary<Pack,string>();
+            using (var dialog=owner.AddonWindow(purge?(packs.Length==1?"彻底删除":"批量彻底删除"):restore?"批量恢复":"批量卸载",530,360))
             {
                 var title=LabelFor((purge?"永久删除所选文件":restore?"恢复到美化包库":"移至回收区")+"  ·  "+packs.Length+" 个  ·  "+SizeOf(packs.Sum(x=>x.Bytes))+
                     (inBin?"":"  ·  已启用 "+packs.Count(x=>x.Active)+" 个"));
@@ -971,7 +973,37 @@ public partial class MainForm
                 var ok=new Button { Left=284,Top=310,Width=128,Height=34,Text=purge?"彻底删除":restore?"确认恢复":"移至回收区",DialogResult=DialogResult.OK };
                 var cancel=new Button { Left=420,Top=310,Width=94,Height=34,Text="取消",DialogResult=DialogResult.Cancel };
                 dialog.Controls.AddRange(new Control[]{title,list,hint,ok,cancel}); dialog.CancelButton=cancel;
-                if (purge) dialog.ActiveControl=cancel;
+                if (purge)
+                {
+                    dialog.ActiveControl=cancel;
+                    ok.Enabled=false;
+                    string warning=hint.Text;
+                    hint.Text="正在校验所选文件，可随时取消…";
+                    var source=store;
+                    var stop=new CancellationTokenSource();
+                    var token=stop.Token;
+                    dialog.FormClosed+=delegate { stop.Cancel(); stop.Dispose(); };
+                    dialog.Shown+=delegate {
+                        ThreadPool.QueueUserWorkItem(delegate {
+                            string error=null;
+                            try
+                            {
+                                foreach (var pack in packs)
+                                {
+                                    if (token.IsCancellationRequested) return;
+                                    confirmed.Add(pack,source.PreparePurge(pack));
+                                }
+                            }
+                            catch (Exception ex) { error=ex.Message; }
+                            if (token.IsCancellationRequested) return;
+                            owner.SafeBeginInvoke(delegate {
+                                if (token.IsCancellationRequested || dialog.IsDisposed) return;
+                                hint.Text=error==null ? warning : "校验失败，已保留文件。"+error;
+                                ok.Enabled=error==null;
+                            });
+                        });
+                    };
+                }
                 owner.ThemeDialog(dialog);
                 if (dialog.ShowDialog(owner)!=DialogResult.OK) return;
             }
@@ -979,7 +1011,7 @@ public partial class MainForm
                 var failures=new List<string>();
                 foreach (var pack in packs)
                 {
-                    try { if (purge) lib.Purge(pack); else lib.Recycle(pack); }
+                    try { if (purge) lib.Purge(pack,confirmed[pack]); else lib.Recycle(pack); }
                     catch (Exception ex)
                     {
                         if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
@@ -1037,9 +1069,7 @@ public partial class MainForm
             else if (p.Removed)
             {
                 menu.Items.Add("恢复到美化包库",null,delegate { Reload(null,x=>x.Recycle(p)); });
-                menu.Items.Add("彻底删除…",null,delegate {
-                    if (Confirm("永久删除「"+p.Name+"」的 "+SizeOf(p.Bytes)+" 文件？此操作无法撤销。")) Reload(null,x=>x.Purge(p));
-                });
+                menu.Items.Add("彻底删除…",null,delegate { RecycleSelected(new[]{p},0,BatchAction.Purge); });
             }
             else
             {
