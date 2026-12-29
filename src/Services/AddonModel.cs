@@ -40,7 +40,7 @@ internal sealed class AddonModel
         root=Path.GetFullPath(pack.Dir); cancel=token;
         foreach (string key in pack.Files)
         {
-            if (key.Contains(":") || Path.IsPathRooted(key) || key.Contains("..")) continue;
+            if (key.Contains(":") || Path.IsPathRooted(key) || ("\\"+key.Replace('/','\\')+"\\").Contains("\\..\\")) continue;
             files[key]=key;
             if (key.StartsWith(@"models\",StringComparison.OrdinalIgnoreCase) && key.EndsWith(".mdl",StringComparison.OrdinalIgnoreCase)) Models.Add(key);
         }
@@ -75,6 +75,7 @@ internal sealed class AddonModel
                 if (score>size) { best=key; size=score; }
             }
         }
+        if (Models.Count==0) throw new InvalidDataException("没有可预览的模型。");
         return best ?? Models[0];
     }
 
@@ -110,6 +111,19 @@ internal sealed class AddonModel
         }
     }
 
+    internal static string StripMaterialComments(string text)
+    {
+        return Regex.Replace(text, @"""[^""\r\n]*""|//[^\r\n]*", m => m.Value.StartsWith("//", StringComparison.Ordinal) ? "" : m.Value);
+    }
+
+    internal static string BaseTextureName(string text)
+    {
+        var match=Regex.Match(text, @"""?\$basetexture""?\s+(?:""([^""\r\n]+)""|([^\s{}""]+))", RegexOptions.IgnoreCase);
+        if (!match.Success) return "";
+        string name=match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+        return Regex.Replace(name.Trim().Replace('/','\\').Trim('\\'),@"\.vtf$","",RegexOptions.IgnoreCase);
+    }
+
     SourceTexture Texture(Data mdl,int material)
     {
         if (material<0 || material>=mdl.Count(204,2048)) return null;
@@ -128,9 +142,10 @@ internal sealed class AddonModel
         {
             string text;
             using (var reader=new StreamReader(Open(path+".vmt",262144))) text=reader.ReadToEnd();
-            text=Regex.Replace(text,@"//[^\r\n]*","").Replace('"',' ');
-            var match=Regex.Match(text,@"\$basetexture\s+([^\s{}]+)",RegexOptions.IgnoreCase);
-            if (match.Success) path=@"materials\"+Regex.Replace(match.Groups[1].Value.Replace('/','\\').Trim('\\'),@"\.vtf$","",RegexOptions.IgnoreCase);
+            text=StripMaterialComments(text);
+            string texture = BaseTextureName(text);
+            if (texture.Length > 0) path=@"materials\"+texture;
+            text=text.Replace('"',' ');
             cut=Regex.IsMatch(text,@"\$(alphatest|translucent)\s+1",RegexOptions.IgnoreCase);
         }
         if (!files.ContainsKey(path+".vtf")) return null;
@@ -329,7 +344,7 @@ internal sealed class AddonModel
             cancel.ThrowIfCancellationRequested();
             SourceTexture tex=null;
             if (materials.Count<32)
-                try { tex=Texture(m,face.Mat); } catch (InvalidDataException) { }
+                try { tex=Texture(m,face.Mat); } catch (InvalidDataException) { } catch (EndOfStreamException) { }
             materials.Add(face.Mat,tex);
             if (tex==null) Missing++; else Textured++;
         }

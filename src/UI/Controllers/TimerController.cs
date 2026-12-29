@@ -361,7 +361,12 @@ public partial class MainForm
             return;
         }
         if (!countdown.Seek(targetSec, TimerService.Now)) return;
-        if (countdown.RemainingSeconds == 0) timerFlashDim = false;
+        if (countdown.RemainingSeconds == 0)
+        {
+            timerFlashDim = false;
+            timerPulseAlpha = 1.0f;
+            UpdateTimerButtonsStyle();
+        }
 
         EvaluateCurrentTimeline();
         SyncTimerOverlay(false);

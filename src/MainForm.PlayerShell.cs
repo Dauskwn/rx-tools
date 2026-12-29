@@ -78,6 +78,7 @@ public partial class MainForm
         pageHost.BackColor = ThemePalette.Surface;
 
         playerRightHost.Controls.Add(pageHost);
+        BuildBulletinBar(playerRightHost);
         playerRightHost.Controls.Add(headerBar);
 
         Controls.Add(playerRightHost);

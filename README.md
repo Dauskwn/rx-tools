@@ -1,17 +1,16 @@
 # RX 工具箱
 
-## V1.9.7
+## V1.9.8
 
-- 自动倒计时支持分别编辑常规 17 分钟和 5K 18 分钟时间链，实战提醒跟随服务器模式切换。
-- 倒计时悬浮窗可拖动定位，自动倒计时可显示服务器和剩余局数。
-- 新增智能调色，数字与背景撞色时平滑换色，辅助文字随明暗调整。
-- 调整倒计时按钮位置，切换计时模式后悬浮窗开关仍在原处。
-- 新增 MIO 工坊资源检查，可筛选缺失或待更新的资源并打开对应工坊页面。
-- 加快美化包较多时打开回收区的速度。
-- 挤服助手显示重试保护等待状态，减少无效查询。
-- 新版本提醒移到侧栏，避免与进服提示轮播。
-- 高分屏可在设置中开启「增强界面清晰度」，重启后生效。
-- 关于与更新页支持按本机程序哈希查询卡巴斯基检测报告。
+### 两版共用
+
+- 新增消息公告，可查看服务器按键变动提醒，点「我知道了」后同一条不再重复提醒。
+- 美化管理用黄色标出待启用的包，用红色标出待禁用的包，应用前更容易核对。
+- 减少挤服助手从任务栏还原时的卡顿和画面撕裂。
+- 改善连续识屏时对短暂加载进度条的识别，降低重复连接的可能。
+- 自定义按键与滤镜快捷键冲突时会提示，避免两个功能一起触发。
+- 修复长按热键时可能连续触发的问题。
+- 倒计时有多条事件同时触发时，预告和当前提醒都能看到完整列表。
 
 ## 功能
 
@@ -36,7 +35,7 @@ pwsh -NoProfile -File build\build.ps1
 
 ```powershell
 $env:RX_SELFTEST = "1"
-dist\Rx工具箱.exe        # 不建窗口运行核心单元测试（43 项），结果写 selftest.log，失败退出码 1
+dist\Rx工具箱.exe        # 不建窗口运行核心单元测试，结果写 selftest.log，失败退出码 1
 
 $env:RX_DUMP_UI = "1"
 dist\Rx工具箱.exe        # 将各标签页控件坐标写入 dump-ui.log
@@ -46,9 +45,11 @@ dist\Rx工具箱.exe --dev  # 独立多实例调试启动，方便与常规实�
 
 ## 隐私
 
-本程序不收集、上传任何用户个人数据。唯一主动联网的环节为版本检查与更新下载：
-
-- 检查更新：向静态更新源 `https://rx-tools.pages.dev/version.json` 拉取版本号、安装包地址与 SHA256 摘要（支持在「关于」页取消勾选自动检查）。服务端仅在边缘节点对请求 IP 做单向不可逆短哈希按日去重，用于粗略评估活跃人数与更新下载量，不保存明文 IP 或任何个人信息。
+- 启动时默认检查版本和公告，更新源及镜像可收到请求 IP 和工具箱版本，服务端可据此统计使用量。可在「设置 → 更新与备份」关闭自动检查，手动检查和下载仍会联网。
+- 启动时会查询收藏服务器。刷新、进服提醒、挤服和自动倒计时可能继续向游戏服务器、状态代理或状态站查询人数、玩家名单及回合信息。可移除收藏、停止监测或切换到手动倒计时。关闭自动更新只影响更新检查。
+- 加载远程图片会访问图片所在站点。主动上传图片时，图片会交给所选图床（RX 图床或 PICUI）。持有直链的人可以查看图片，请先遮挡隐私信息。仅使用本地图片可避免这类上传。
+- 提交反馈时，RX 反馈服务会收到正文、填写的联系方式和所选截图链接。截图会上传到 RX 图床。提交前可预览或取消附带环境与错误摘要，也可移除截图。请勿提交密码或密钥。
+- 点击外部链接或使用浏览器查验时，目标站点会收到浏览器请求及链接所含的信息。仅查看工具箱内计算的文件摘要不会上传程序。
 
 ## Code signing policy
 
@@ -56,10 +57,7 @@ dist\Rx工具箱.exe --dev  # 独立多实例调试启动，方便与常规实�
 
 - Committers and reviewers: [@Dauskwn](https://github.com/Dauskwn) (repository owner)
 - Approvers: [@Dauskwn](https://github.com/Dauskwn)
-- Privacy policy: This program will not transfer any information to other networked systems unless
-  specifically requested by the user or by the optional startup version-check setting. The only network
-  activity (besides user-initiated UDP A2S server queries) is fetching the static update manifest and
-  verified release binary from the configured release endpoint.
+- Privacy policy: See [network activity and privacy](#隐私) for startup requests, optional services and user controls.
 - Build: `.github/workflows/build.yml` compiles `src/*.cs` + `build/program.cs` with the `csc.exe`
   bundled with .NET Framework 4.8, runs `RX_SELFTEST=1` verification, then submits the artifact for signing.
 - Status: signing application in progress.

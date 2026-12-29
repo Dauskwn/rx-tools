@@ -20,6 +20,27 @@ public partial class MainForm
 {
     static void TestControlsAndMacros(Action<string, bool, string> chk)
     {
+        chk("全局热键与暂停键注册保留修饰键并禁止长按重复",
+            HotkeyRegistrationMods(0) == 0x4000 && HotkeyRegistrationMods(HK_TOGGLE_MOD) == 0x4002
+            && HotkeyRegistrationMods(5) == 0x4005, "");
+        var heldKeys = new HashSet<int> { 0xA0, 0x57 };
+        AddTapTargets(heldKeys, new KeyMacroItem { TargetVks = new List<int> { 0x10, 0x41, 0x41 } });
+        chk("点按与持续按住共享同一目标，不重复按下修饰键",
+            heldKeys.SetEquals(new int[] { 0xA0, 0x57, 0x41 })
+            && TapModifiersDown(3, false, true, false) && TapModifiersDown(6, true, false, false)
+            && !TapModifiersDown(2, false, false, true), "");
+        using (var wrap = new WrapList())
+        {
+            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            var dragField = typeof(WrapList).GetField("barDragging", fields);
+            var panField = typeof(WrapList).GetField("panning", fields);
+            dragField.SetValue(wrap, true);
+            panField.SetValue(wrap, true);
+            wrap.Cursor = Cursors.SizeNS;
+            typeof(WrapList).GetMethod("OnMouseCaptureChanged", fields).Invoke(wrap, new object[] { EventArgs.Empty });
+            chk("列表失去鼠标捕获后结束滚动条拖动和中键平移",
+                !(bool)dragField.GetValue(wrap) && !(bool)panField.GetValue(wrap) && wrap.Cursor == Cursors.Default, "");
+        }
         bool themeMapOk = (ModeToSettingsThemeIndex(0) == 0 && ModeToSettingsThemeIndex(2) == 1 && ModeToSettingsThemeIndex(1) == 2
             && SettingsThemeIndexToMode(0) == 0 && SettingsThemeIndexToMode(1) == 2 && SettingsThemeIndexToMode(2) == 1);
         for (int tm = 0; tm <= 2; tm++)

@@ -334,6 +334,9 @@ internal sealed class JoinSession
 
     internal void BeginCooldown(string nickname = "", long clearBaseline = 0)
     {
+        // 触发后整批空位查询失效，恢复监听不能复用冷却前的结果。
+        Interlocked.Increment(ref Generation);
+        Interlocked.Exchange(ref InFlight, 0);
         RosterGuard = false;
         RosterHits = 0;
         NextRosterTicks = 0;

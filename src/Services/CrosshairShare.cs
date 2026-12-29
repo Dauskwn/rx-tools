@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 internal static class CrosshairShare
@@ -71,19 +72,34 @@ internal static class CrosshairShare
                 int odd = renderer.CustomImage != null ? 0 : p.StyleIndex == 6 ? ((p.ScaleStroke ? renderer.Scaled(Math.Max(1,p.DotSize)) : Math.Max(1,p.DotSize)) & 1)
                     : p.StyleIndex == 2 || p.StyleIndex == 3 || p.StyleIndex == 4 ? 1 : renderer.ScaledStrokeWidth & 1;
                 int r = -1;
-                for (int y = 0; y < side; y++) for (int x = 0; x < side; x++)
-                    if (layer.GetPixel(x,y).A != 0) r = Math.Max(r, Math.Max(c - Math.Min(x,y), Math.Max(x,y) - c + 1 - odd));
+                // 一行只跨一次 GDI+ 边界。以调整透明度前的覆盖范围裁边。
+                var row = new int[side];
+                var bits = layer.LockBits(new Rectangle(0,0,side,side),
+                    p.OpacityPct < 100 ? ImageLockMode.ReadWrite : ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    for (int y = 0; y < side; y++)
+                    {
+                        IntPtr start = IntPtr.Add(bits.Scan0, bits.Stride * y);
+                        Marshal.Copy(start, row, 0, side);
+                        bool changed = false;
+                        for (int x = 0; x < side; x++)
+                        {
+                            int alpha = (int)((uint)row[x] >> 24);
+                            if (alpha == 0) continue;
+                            r = Math.Max(r, Math.Max(c - Math.Min(x,y), Math.Max(x,y) - c + 1 - odd));
+                            if (p.OpacityPct >= 100) continue;
+                            row[x] = (row[x] & 0xffffff) | (((alpha*p.OpacityPct+50)/100) << 24);
+                            changed = true;
+                        }
+                        if (changed) Marshal.Copy(row, 0, start, side);
+                    }
+                }
+                finally { layer.UnlockBits(bits); }
                 if (r < 0) throw new InvalidOperationException("准星没有可见像素，请先检查方案");
                 r = Math.Min(c - odd, r + 1);
                 int size = 2*r + odd;
-                var result = layer.Clone(new Rectangle(c-r,c-r,size,size), PixelFormat.Format32bppArgb);
-                if (p.OpacityPct < 100)
-                    for (int y = 0; y < size; y++) for (int x = 0; x < size; x++)
-                    {
-                        Color px = result.GetPixel(x,y);
-                        if (px.A > 0) result.SetPixel(x,y,Color.FromArgb((px.A*p.OpacityPct+50)/100,px));
-                    }
-                return result;
+                return layer.Clone(new Rectangle(c-r,c-r,size,size), PixelFormat.Format32bppArgb);
             }
         }
     }

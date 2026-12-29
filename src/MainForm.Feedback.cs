@@ -18,7 +18,7 @@ public partial class MainForm
         if (s.Length == 0) return "";
         s = Regex.Replace(s, @"(?:[A-Za-z]:)?[\\/]Users[\\/][^\\/""'<>\r\n]+(?=[\\/])", @"<USER>", RegexOptions.IgnoreCase);
         s = Regex.Replace(s, @"(?:[A-Za-z]:)?[\\/]Users[\\/][^\\/\s""']+", @"<USER>", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"(?i)\b(HubKeyEnc|HubKey|token|key|password)\s*=\s*\S+", "$1=***");
+        s = Regex.Replace(s, @"(?i)\b(HubKeyEnc|HubKey|delToken|token|X-Key|key|password|authorization)\b[""']?\s*[:=]\s*(?:Bearer\s+)?(?:""(?:\\.|[^""\\])*(""|$)|'[^']*('|$)|\S+)", "$1=***");
         s = Regex.Replace(s, @"\b\d{17}\b", "<ID>");
         if (s.Length > 100) s = s.Substring(0, 97) + "...";
         return s;
@@ -146,6 +146,20 @@ public partial class MainForm
     int GetDpiScalePctSafe()
     {
         return Native.GetPrimaryDisplayScalePct();
+    }
+
+    internal sealed class FeedbackDraft
+    {
+        string body, receipt;
+        internal string ReceiptFor(string next)
+        {
+            if (receipt == null || body != next)
+            {
+                body = next;
+                receipt = Guid.NewGuid().ToString("N");
+            }
+            return receipt;
+        }
     }
 
     static string FeedbackBody(string kind,string area,string message,string contact)
@@ -278,8 +292,10 @@ public partial class MainForm
                 new Label { Text="反馈内容（含截图链接最多 1000 字，Ctrl+V 粘贴截图）",Left=16,Top=80,Width=478 },message,
                 picker,preview,remove,
                 new Label { Text="联系方式（可选，仅用于跟进本次反馈）",Left=16,Top=304,Width=478 },contact,chkDiag,lnkPreview,status,send,cancel});
+            // 同一反馈窗口的预览和重试使用同一份摘要，避免新日志改变提交回执。
+            var diagnostics = new Lazy<string>(() => BuildFeedbackDiagnostics(Native.LogPath,GetDpiScalePctSafe()));
             lnkPreview.LinkClicked+=delegate {
-                string diag=BuildFeedbackDiagnostics(Native.LogPath,GetDpiScalePctSafe());
+                string diag=diagnostics.Value;
                 using (var pv=AddonWindow("脱敏环境摘要预览",500,300))
                 {
                     var box=new TextBox { Left=16,Top=16,Width=468,Height=224,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Text=diag.Replace("\n","\r\n") };
@@ -365,14 +381,14 @@ public partial class MainForm
                 refreshShots(shots.Count-1);
                 status.Text="截图仅保存在本机内存。请预览并确认没有隐私信息。";
             };
-            string feedbackDraft=null, feedbackReceipt=null;
+            var draft = new FeedbackDraft();
             dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e) {
                 if (sending && e.CloseReason==CloseReason.UserClosing) e.Cancel=true;
             };
             send.Click+=delegate {
                 if (sending) return;
                 string fullMsg=FeedbackMessage(message.Text,shots,
-                    chkDiag.Checked?BuildFeedbackDiagnostics(Native.LogPath,GetDpiScalePctSafe()):"");
+                    chkDiag.Checked?diagnostics.Value:"");
                 if (fullMsg==null) { status.Text="正文和截图链接合计超过 1000 字，请缩短正文或移除截图。"; return; }
                 int pending=shots.FindAll(x=>!x.Uploaded).Count;
                 if (pending>0 && MessageBox.Show(dialog,
@@ -380,8 +396,7 @@ public partial class MainForm
                     "确认上传并提交",MessageBoxButtons.OKCancel,MessageBoxIcon.Information,
                     MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
                 string body=FeedbackBody(kind.Text,area.Text.Trim(),fullMsg,contact.Text.Trim());
-                if (feedbackDraft!=body) { feedbackDraft=body; feedbackReceipt=Guid.NewGuid().ToString("N"); }
-                string receipt=feedbackReceipt;
+                string receipt=draft.ReceiptFor(body);
                 sending=true; status.Text=pending>0?"正在上传截图并提交反馈…":"正在提交…";
                 validate(null,EventArgs.Empty);
                 cancel.Enabled=kind.Enabled=area.Enabled=message.Enabled=contact.Enabled=chkDiag.Enabled=lnkPreview.Enabled=false;

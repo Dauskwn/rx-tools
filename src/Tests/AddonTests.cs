@@ -7,6 +7,9 @@ internal static class AddonTests
     internal static void Run(Action<string,bool,string> check, string temp)
     {
         // A red/black DXT1 block with index 2 should not leak the division remainder into blue.
+        check("VMT 保留引号内空格并跳过注释", AddonModel.BaseTextureName(AddonModel.StripMaterialComments(
+            "// $basetexture fake\n\"$BaseTexture\" \"my pack/skin 01.vtf\" // test")) == @"my pack\skin 01"
+            && AddonModel.BaseTextureName("$basetexture models/foo") == @"models\foo", "");
         var vtf=new byte[88];
         using (var stream=new MemoryStream(vtf))
         using (var writer=new BinaryWriter(stream))
@@ -28,6 +31,17 @@ internal static class AddonTests
             using (var alpha=transparent.Preview(true))
                 check("贴图预览按需保留透明通道",solid.GetPixel(1,1).A==255 && alpha.GetPixel(1,1).A==0,"");
         }
+        int shortBudget=16;
+        bool rejectedShort=false;
+        try { using (var cut=new MemoryStream(vtf,0,20)) SourceTexture.Read(cut,ref shortBudget); }
+        catch (InvalidDataException) { rejectedShort=true; }
+        check("截断贴图按不可预览处理",rejectedShort && shortBudget==16,"");
+        var resourceVtf=new byte[96];
+        Array.Copy(vtf,resourceVtf,80); Array.Copy(vtf,80,resourceVtf,88,8);
+        resourceVtf[8]=3; resourceVtf[12]=88; resourceVtf[57]=255;
+        resourceVtf[61]=resourceVtf[62]=4; resourceVtf[68]=1; resourceVtf[80]=48; resourceVtf[84]=88;
+        using (var texStream=new MemoryStream(resourceVtf))
+            check("VTF 资源表主图独立于缩略图格式",SourceTexture.Read(texStream,ref shortBudget)!=null,"");
         var textures=new AddonLibrary.Pack();
         textures.Files.UnionWith(new[]{@"materials\a_normal.vtf",@"materials\card.VTF",@"models\card.jpg",@"materials\lvl1.png",@"materials\test.vmt"});
         var images=AddonTextures.Files(textures);
@@ -39,6 +53,15 @@ internal static class AddonTests
         string old = Path.Combine(game,@"addons\original\materials");
         Directory.CreateDirectory(old); File.WriteAllText(Path.Combine(game,"gameinfo.txt"),"");
         File.WriteAllText(Path.Combine(old,"sample.png"),"original");
+        string variantGame=Path.Combine(temp,"variants","garrysmod");
+        Directory.CreateDirectory(Path.Combine(variantGame,"addons"));
+        File.WriteAllText(Path.Combine(variantGame,"gameinfo.txt"),"");
+        string variants=Path.Combine(temp,"variants.zip");
+        using (var outer=new ZipArchive(File.Create(variants),ZipArchiveMode.Create))
+            foreach (string variant in new[]{"red","blue"})
+            using (var inner=new ZipArchive(outer.CreateEntry(variant+".zip").Open(),ZipArchiveMode.Create))
+            using (var file=new StreamWriter(inner.CreateEntry("materials/same.png").Open())) file.Write(variant);
+        check("嵌套 ZIP 同路径变体分开导入",new AddonLibrary(variantGame).Import(variants)==2,"");
         var lib = new AddonLibrary(game);
         string zip = Path.Combine(temp,"sample.zip");
         using (var z = new ZipArchive(File.Create(zip),ZipArchiveMode.Create))

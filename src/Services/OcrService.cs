@@ -535,6 +535,7 @@ internal sealed class OcrService
                 bool disconnected = IsDisconnectDialog(center);
                 if (failed || disconnected || IsFullDialog(center))
                 {
+                    dialog = "unknown";
                     string bandText = OcrCroppedRegion(fullBmp, .02, .32, .46, .22, 3);
                     if (bandText == null) return scene;
                     string left = ClassifyOcrText(bandText);

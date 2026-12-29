@@ -1912,6 +1912,7 @@ public class WrapList : Control
         if (e.Button == MouseButtons.Middle)
         {
             mouseDownIdx = -2;
+            barDragging = false;
             panning = true;
             panStartY = e.Y;
             panStartScroll = scrollY;
@@ -1919,6 +1920,7 @@ public class WrapList : Control
             Cursor = Cursors.SizeNS;
             return;
         }
+        if (panning) return;
         if (InBar(e.X))
         {
             mouseDownIdx = -2;
@@ -2070,6 +2072,16 @@ public class WrapList : Control
             else hover.SetToolTip(this, "");
         }
         base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (Capture || (!barDragging && !panning)) return;
+        barDragging = panning = false;
+        mouseDownIdx = -1;
+        Cursor = Cursors.Default;
+        Invalidate();
     }
 
     protected override void OnMouseUp(MouseEventArgs e)

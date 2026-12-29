@@ -20,6 +20,32 @@ public partial class MainForm
 {
     static void TestUpdate(Action<string, bool, string> chk, string tmpDir)
     {
+        string feedPath = Environment.GetEnvironmentVariable("RX_TEST_BULLETINS");
+        if (!string.IsNullOrEmpty(feedPath))
+        {
+            byte[] rawFeed = File.ReadAllBytes(feedPath);
+            chk("实际公告清单符合客户端限制",rawFeed.Length <= 65536 &&
+                Bulletin.Parse(new UTF8Encoding(false,true).GetString(rawFeed)) != null,"");
+        }
+        const string feed = @"[{""id"":""test"",""revision"":""1"",""condition"":""join-f6"",""level"":""important"",
+            ""title"":""F6"",""body"":""按键冲突"",""edition"":""admin"",""minVersion"":""2.0.7"",""maxVersion"":""2.0.10"",
+            ""starts"":""2026-12-01T00:00:00Z"",""expires"":""2027-01-01T00:00:00Z""}]";
+        var bulletin = Bulletin.Parse(feed)[0];
+        DateTime when = new DateTime(2026,12,1,0,0,0,DateTimeKind.Utc);
+        int key = (int)Keys.F6;
+        chk("公告筛选版本、版别、有效期和单独 F6",
+            bulletin.Matches(when,"admin","2.0.7",key,0) && bulletin.Matches(when,"admin","2.0.10",key,0)
+            && !bulletin.Matches(when,"admin","2.0.11",key,0) && !bulletin.Matches(when,"player","2.0.7",key,0)
+            && !bulletin.Matches(when,"admin","2.0.6",key,0) && !bulletin.Matches(when,"admin","2.0.7",key,2)
+            && !bulletin.Matches(when,"admin","2.0.7",key+1,0) && !bulletin.Matches(when.AddTicks(-1),"admin","2.0.7",key,0)
+            && !bulletin.Matches(when.AddMonths(1),"admin","2.0.7",key,0),"");
+        bool rejects = true;
+        foreach (string invalid in new[] { feed.Replace("join-f6","unknown"), feed.Replace("2027-01","bad"),
+            feed.Replace("important","all"), feed.Replace("2.0.7","bad"), feed.TrimEnd(']')+","+feed.Substring(1), "{}" })
+        {
+            try { Bulletin.Parse(invalid); rejects = false; } catch (FormatException) {}
+        }
+        chk("畸形公告拒绝覆盖缓存，空数组可撤回公告",rejects && Bulletin.Parse("[]").Count == 0,"");
         // ---- 纯 C# 自更新（参数解析 / 同目录替换 / 回滚 / 清理 .old） ----
         chk("命令行 --after-update 解析",
             Program.ParseAfterUpdatePid(new string[] { "rx.exe", "--after-update", "4321", "--dev" }) == 4321

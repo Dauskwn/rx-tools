@@ -595,8 +595,9 @@ public class CountdownOverlay : Form
                 {
                     if (contrastFrame == null || contrastFrame.Size != area.Size)
                     {
-                        if (contrastFrame != null) contrastFrame.Dispose();
+                        Bitmap previousFrame = contrastFrame;
                         contrastFrame = new Bitmap(area.Width, area.Height);
+                        if (previousFrame != null) previousFrame.Dispose();
                     }
                     using (var g = Graphics.FromImage(contrastFrame))
                         g.CopyFromScreen(area.Location, Point.Empty, area.Size);
@@ -606,6 +607,8 @@ public class CountdownOverlay : Form
             }
             catch (System.ComponentModel.Win32Exception) { sampleDelay = 39; targetLight = targetHueMix = 0; }
             catch (ExternalException) { sampleDelay = 39; targetLight = targetHueMix = 0; }
+            catch (ArgumentException) { sampleDelay = 39; targetLight = targetHueMix = 0; }
+            catch (OutOfMemoryException) { sampleDelay = 39; targetLight = targetHueMix = 0; }
         }
         if (light == targetLight && hueMix == targetHueMix) return;
         hueMix = EaseLight(hueMix, targetHueMix);

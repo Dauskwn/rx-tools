@@ -112,6 +112,7 @@ public partial class MainForm
     string CheckCardKey(CustomEntry entry, int key, bool paste)
     {
         int vk = key / 16, mod = key % 16;
+        if (IsFilterBinding(vk, mod) || (paste && IsFilterBinding(0x56, 2))) return "画面滤镜快捷键";
         string conflict = TriggerConflict(vk, mod, keyMacros, -1, hkVk, hkMod);
         if (conflict.Length > 0) return conflict;
         if (!paste) return vk == 0x56 && mod == 2 ? CardConflict(vk, mod, entry) : "";

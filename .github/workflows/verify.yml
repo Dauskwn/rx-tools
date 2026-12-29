@@ -1,0 +1,30 @@
+name: Verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test
+        shell: pwsh
+        run: |
+          & ./build/build.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath ./phrases.json) {
+            Copy-Item -LiteralPath ./phrases.json -Destination ./dist/phrases.json -Force
+          }
+          $env:RX_SELFTEST = '1'
+          Push-Location ./dist
+          try {
+            $app = Start-Process -FilePath '.\Rx工具箱.exe' -Wait -PassThru -WindowStyle Hidden
+            Get-Content -LiteralPath ./selftest.log -Tail 12 -ErrorAction Stop
+            exit $app.ExitCode
+          } finally { Pop-Location }

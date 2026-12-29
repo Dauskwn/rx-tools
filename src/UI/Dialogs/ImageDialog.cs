@@ -14,9 +14,23 @@ internal sealed class ImageDialog
     readonly Func<string, float, FontStyle, Font> font;
     readonly Action<Form> applyTheme;
 
+    // 仅回收这次对话框新建且未提交的文件，不能删除编辑前已有的图片。
+    string uncommittedBody;
+    void DiscardNewImage(string rel)
+    {
+        try { File.Delete(paths.ResolveLocalImagePath(rel)); }
+        catch (Exception ex) { Native.LogWarn("discard new card image", ex); }
+    }
+
     internal string SaveFailureMessage(string body)
     {
         int kind; string url;
+        if (body != null && object.ReferenceEquals(body, uncommittedBody)
+            && CustomBody.ParseCustomBody(body, out kind, out url) && kind == 1)
+        {
+            uncommittedBody = null;
+            DiscardNewImage(url);
+        }
         string token = CustomBody.ExtractCustomDeleteToken(body);
         if (token.Length > 0 && CustomBody.ParseCustomBody(body, out kind, out url) && imageStore.RecoverUpload(url) == token)
             return "卡片未保存，删除凭证已暂存。检查目录权限后可重新上传同一张图片。";
@@ -136,6 +150,7 @@ internal sealed class ImageDialog
         string resBody = "";
 
         string initDelToken = CustomBody.ExtractCustomDeleteToken(initBody ?? "");
+        uncommittedBody = null;
         string stagedLocalRel = (initKind == 1) ? initSrc : "";
         byte[] importedBytes = null;
         string importedFileName = "";
@@ -395,8 +410,7 @@ internal sealed class ImageDialog
                 pUrl.Visible = isUrlTab;
 
                 string uTrim = (txtUrl.Text ?? "").Trim();
-                bool hasValidUrl = uTrim.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                                || uTrim.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+                bool hasValidUrl = ImageService.IsSafeRemoteImageUrl(uTrim);
                 bool hasLocalBytes = (importedBytes != null && importedBytes.Length > 0);
                 bool hasLocalSource = hasLocalBytes || !string.IsNullOrEmpty(stagedLocalRel);
                 bool hasAny = hasLocalSource || hasValidUrl;
@@ -648,7 +662,7 @@ internal sealed class ImageDialog
                             try { protectedToken = imageStore.RememberUpload(uploadedUrl, newDelToken); }
                             catch (Exception) { protectedToken = false; }
                         }
-                        else if (useCf) newDelToken = imageStore.RecoverUpload(uploadedUrl);
+                        else if (useCf) newDelToken = imageStore.FindDeleteToken(uploadedUrl);
                         imageStore.CacheImage(uploadedUrl, raw);
                     }
                         onDialog(delegate
@@ -710,7 +724,7 @@ internal sealed class ImageDialog
                         else
                         {
                             string u = (txtUrl.Text ?? "").Trim();
-                            if (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                            if (ImageService.IsSafeRemoteImageUrl(u))
                             {
                                 setUploadUi(true);
                                 btnSave.Text = "下载中…";
@@ -721,14 +735,20 @@ internal sealed class ImageDialog
                                     {
                                         byte[] dl = ImageService.DownloadRemoteImageBytes(u);
                                         string saved = imageStore.SaveImageBytesToStore(dl, ImageService.IsGifBytes(dl) ? "remote.gif" : "remote.png");
-                                        onDialog(delegate {
-                                            setUploadUi(false);
-                                            resTitle = nm;
-                                            resBody = CustomBody.BuildLocalImageBody(saved);
-                                            ok = true;
-                                            f.DialogResult = DialogResult.OK;
-                                            f.Close();
-                                        });
+                                        bool claimed = false;
+                                        try
+                                        {
+                                            f.Invoke(new MethodInvoker(delegate {
+                                                if (f.IsDisposed || !f.Visible) return;
+                                                setUploadUi(false);
+                                                resTitle = nm;
+                                                uncommittedBody = resBody = CustomBody.BuildLocalImageBody(saved);
+                                                claimed = ok = true;
+                                                f.DialogResult = DialogResult.OK;
+                                                f.Close();
+                                            }));
+                                        }
+                                        finally { if (!claimed) DiscardNewImage(saved); }
                                     }
                                     catch (Exception ex)
                                     {
@@ -757,6 +777,7 @@ internal sealed class ImageDialog
                 }
                 resTitle = nm;
                 resBody = CustomBody.BuildLocalImageBody(rel);
+                if (rel != stagedLocalRel) uncommittedBody = resBody;
                 ok = true;
                 f.DialogResult = DialogResult.OK;
                 f.Close();
@@ -828,7 +849,7 @@ internal sealed class ImageDialog
                     if (Clipboard.ContainsText())
                     {
                         string ct = (Clipboard.GetText() ?? "").Trim();
-                        if (ct.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || ct.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                        if (ImageService.IsSafeRemoteImageUrl(ct))
                         {
                             hasFreshImport = false;
                             stagedLocalRel = "";
@@ -872,6 +893,7 @@ internal sealed class ImageDialog
                         e.SuppressKeyPress = true;
                         return;
                     }
+                    if (txtName.Focused) return;
                     bool inTextBox = (f.ActiveControl is TextBoxBase);
                     bool imported = doImportFromClipboard(inTextBox);
                     if (imported || !inTextBox)
@@ -968,9 +990,9 @@ internal sealed class ImageDialog
             btnTestUrl.Click += delegate
             {
                 string u = (txtUrl.Text ?? "").Trim();
-                if (!u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                if (!ImageService.IsSafeRemoteImageUrl(u))
                 {
-                    MessageBox.Show(f, "请输入以 http:// 或 https:// 开头的完整图片直链。", "地址无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(f, "请输入以 https:// 开头的完整图片直链。", "地址无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 pullUrlPreviewAsync(u);
@@ -1067,8 +1089,7 @@ internal sealed class ImageDialog
                 else
                 {
                     string u = (txtUrl.Text ?? "").Trim();
-                    bool validUrl = u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                                 || u.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+                    bool validUrl = ImageService.IsSafeRemoteImageUrl(u);
                     bool needAutoUpload = (importedBytes != null && importedBytes.Length > 0)
                         && (!validUrl || (hasFreshImport && string.IsNullOrEmpty(uploadedUrlForCurrent)));
 
@@ -1099,7 +1120,7 @@ internal sealed class ImageDialog
 
                     if (!validUrl)
                     {
-                        MessageBox.Show(f, "请先选择图片或输入以 http:// / https:// 开头的直链。", "未设置图片", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show(f, "请先选择图片或输入以 https:// 开头的直链。", "未设置图片", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         txtUrl.Focus();
                         return;
                     }
@@ -1108,7 +1129,7 @@ internal sealed class ImageDialog
                         tokToSave = uploadedDelToken;
                     else if (initKind == 2 && string.Equals(u, initSrc, StringComparison.Ordinal) && !string.IsNullOrEmpty(initDelToken))
                         tokToSave = initDelToken;
-                    string pendingToken = imageStore.RecoverUpload(u);
+                    string pendingToken = imageStore.FindDeleteToken(u);
                     if (pendingToken.Length > 0) tokToSave = pendingToken;
                     resTitle = nm;
                     resBody = CustomBody.BuildUrlImageBody(u, tokToSave);

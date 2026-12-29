@@ -157,7 +157,11 @@ internal sealed class ImageStore
         string fname = "img_" + DateTime.Now.ToString("yyyyMMddHHmmss") + "_" + Guid.NewGuid().ToString("N") + ext;
         string dst = Path.Combine(dir, fname);
 
-        if (mime == "image/gif" || mime == "image/png" || mime == "image/jpeg" || mime == "image/bmp")
+        bool native = ImageService.IsGifBytes(raw)
+            || (raw.Length >= 4 && raw[0] == 137 && raw[1] == 80 && raw[2] == 78 && raw[3] == 71)
+            || (raw.Length >= 3 && raw[0] == 255 && raw[1] == 216 && raw[2] == 255)
+            || (raw.Length >= 2 && raw[0] == 66 && raw[1] == 77);
+        if (native)
         {
             if (!TextFile.AtomicWrite(dst, delegate(Stream stream) { stream.Write(raw, 0, raw.Length); }))
                 throw new IOException("本地图片写入失败");
@@ -173,7 +177,10 @@ internal sealed class ImageStore
                     g.Clear(Color.Transparent);
                     g.DrawImage(src, 0, 0, src.Width, src.Height);
                 }
-                copy.Save(dst, System.Drawing.Imaging.ImageFormat.Png);
+                dst = Path.ChangeExtension(dst, ".png");
+                fname = Path.GetFileName(dst);
+                if (!TextFile.AtomicWrite(dst, delegate(Stream stream) { copy.Save(stream, System.Drawing.Imaging.ImageFormat.Png); }))
+                    throw new IOException("本地图片写入失败");
             }
         }
         return Path.Combine("custom-images", fname);

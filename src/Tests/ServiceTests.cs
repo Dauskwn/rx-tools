@@ -519,7 +519,10 @@ internal static class ServiceTests
         bool overtime = session.Summary() == "5K 等待结局";
         session.SetWatchResult(2, 2, 0, 0, 0);
         check("仅全部目标暂缓才提示等待重启或 5K 结局", partial && overtime && session.Summary() == "等待重启", "");
+        int beforeCooldown = session.Generation;
+        session.InFlight = 2;
         session.BeginCooldown();
+        check("进入冷却即废弃多服在途查询", session.Generation != beforeCooldown && session.InFlight == 0, "");
         check("已发出请求后冷却覆盖上一轮监测状态", session.Summary() == "冷却中", "");
         int generation = session.Generation;
         session.OcrHoldSend = true;
@@ -547,6 +550,12 @@ internal static class ServiceTests
         check("倒计时暂停、跳转、恢复", paused && clock.RemainingSeconds == 7 && clock.Running && !clock.Paused, "");
         clock.Advance(start.AddSeconds(105));
         check("倒计时结束归零", !clock.Running && clock.RemainingSeconds == 0, "");
+        clock.Reset(true,start);
+        clock.TogglePause(start.AddSeconds(1));
+        check("手动暂停后拖至零即停止",clock.Seek(0,start.AddSeconds(2)) && !clock.Running && !clock.Paused,"");
+        clock.Reset(true,start);
+        clock.TogglePause(start.AddSeconds(60));
+        check("截止时刻按暂停不残留暂停态",clock.RemainingSeconds == 0 && !clock.Running && !clock.Paused,"");
         var sample = new ServerRoundState { ModeName = "5K", RoundTimeLeft = 8 };
         check("自动计时模式与负校准下限", TimerAutoSync.DurationSeconds(sample) == 1080
             && TimerAutoSync.DurationSeconds(null) == 1020 && TimerAutoSync.RemainingSeconds(sample, 1, -10) == 0
@@ -625,6 +634,10 @@ internal static class ServiceTests
         var one = new MainForm.FeedbackShot(Encoding.ASCII.GetBytes("abc"));
         shots.Add(one);
         string shotMessage = MainForm.FeedbackMessage("说明", shots, "");
+        var draft = new MainForm.FeedbackDraft();
+        string receipt = draft.ReceiptFor(shotMessage);
+        check("原样重试沿用反馈回执，修改后换新回执", receipt.Length == 32
+            && receipt == draft.ReceiptFor(shotMessage) && receipt != draft.ReceiptFor(shotMessage+"修改"), "");
         check("截图预排链接与图床内容摘要一致，未提交时仅保存在内存",
             !one.Uploaded && shotMessage == "说明\n[截图] https://rx-tools.pages.dev/img/ba7816bf8f01cfea414140de.png", "");
         string exact = new string('x', 1000 - shotMessage.Length + 2);
@@ -653,6 +666,9 @@ internal static class ServiceTests
 
         string dirtyLine = @"C:\Users\Alice\Desktop\test.txt C:\Users\John Doe\Desktop\a.log /Users/Mary Jane/b.txt C:/Users/Bob/a.log /Users/Carol/b HubKey=secret123 76561198012345678 [WARN] fail";
         string cleanLine = MainForm.SanitizeDiagnosticLine(dirtyLine);
+        string masked = MainForm.SanitizeDiagnosticLine("{\"delToken\":\"secret value\"} X-Key: secret2 Authorization: Bearer secret3");
+        check("反馈摘要隐藏 JSON 及请求头凭证", !masked.Contains("secret") && !masked.Contains("value")
+            && masked.Contains("delToken=***") && masked.Contains("X-Key=***") && masked.Contains("Authorization=***"), "");
         check("反馈诊断行脱敏（含空格用户名、正反斜杠用户目录、密钥与 SteamID64）",
             !cleanLine.Contains("Alice") && !cleanLine.Contains("John") && !cleanLine.Contains("Doe")
             && !cleanLine.Contains("Mary") && !cleanLine.Contains("Jane")

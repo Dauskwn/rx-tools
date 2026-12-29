@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Text;
-using System.Threading;
 using System.Windows.Forms;
 
 public class KeyMacroItem
@@ -321,7 +320,10 @@ public partial class MainForm
     DateTime[] macroLastRepeat = new DateTime[0];
     readonly HashSet<int> macroHeldVks = new HashSet<int>();
     bool prevOppositeSDown = false;
-    int macroTapBusy = 0;
+    // 点按和持续按住共用一份已按下集合，由 UI 线程统一释放。
+    readonly Queue<KeyValuePair<KeyMacroItem,int>> macroTapQueue = new Queue<KeyValuePair<KeyMacroItem,int>>();
+    System.Windows.Forms.Timer macroTapTimer;
+    KeyMacroItem currentTap;
 
     Panel pMacroPanel;
     int macroTopOffset = 50;
@@ -347,6 +349,29 @@ public partial class MainForm
         return "";
     }
 
+    string MacroBindingConflict(int vk, int mod, int skip)
+    {
+        string conflict = TriggerConflict(vk, mod, keyMacros, skip, hkVk, hkMod);
+        if (conflict.Length != 0) return conflict;
+        if (IsFilterBinding(vk, mod)) return "画面滤镜快捷键";
+        return CardConflict(vk, mod, null);
+    }
+
+    string MacroConflictAt(int idx)
+    {
+        var m = keyMacros[idx];
+        if (m.Mode == KeyMacroItem.ModeToggleHold && m.ContainsTargetVk(m.TriggerVk)) return "本规则的按住组合";
+        return MacroBindingConflict(m.TriggerVk, m.TriggerMod, idx);
+    }
+
+    bool CanEnableMacro(int idx)
+    {
+        string reason = MacroConflictAt(idx);
+        if (reason.Length == 0) return true;
+        if (toast != null) toast.ShowText("触发键已被" + reason + "占用，请修改后再启用");
+        return false;
+    }
+
     void EnsureMacroRuntimeArrays()
     {
         int n = (keyMacros == null) ? 0 : keyMacros.Count;
@@ -359,7 +384,7 @@ public partial class MainForm
     {
         for (int i = 0; i < macroActive.Length; i++)
             if (macroActive[i]) return true;
-        return macroHeldVks.Count > 0;
+        return macroHeldVks.Count > 0 || currentTap != null || macroTapQueue.Count > 0;
     }
 
     bool IsGameForegroundProcess()
@@ -367,7 +392,7 @@ public partial class MainForm
         try
         {
             string fp = Native.ForegroundProcess();
-            return Array.IndexOf(GameProcs, fp) >= 0;
+            return Native.IsGmodProcess(fp);
         }
         catch { return false; }
     }
@@ -410,12 +435,14 @@ public partial class MainForm
             }
         }
 
+        if (currentTap != null && !isClosing && !hotkeysOff && macrosEnabled)
+            AddTapTargets(desired, currentTap);
         var toRelease = new List<int>();
         foreach (int vk in macroHeldVks)
         {
             if (!desired.Contains(vk)) toRelease.Add(vk);
         }
-        for (int i = 0; i < toRelease.Count; i++)
+        for (int i = toRelease.Count - 1; i >= 0; i--)
         {
             try { Native.KeyUp(toRelease[i]); } catch { }
             macroHeldVks.Remove(toRelease[i]);
@@ -434,6 +461,9 @@ public partial class MainForm
     void ReleaseAllActiveMacros(string reason)
     {
         bool hadActive = HasAnyActiveMacro();
+        if (macroTapTimer != null) macroTapTimer.Stop();
+        currentTap = null;
+        macroTapQueue.Clear();
         for (int i = 0; i < macroActive.Length; i++) macroActive[i] = false;
         for (int i = 0; i < prevMacroDown.Length; i++) prevMacroDown[i] = false;
         prevOppositeSDown = false;
@@ -442,7 +472,7 @@ public partial class MainForm
         {
             var rel = new List<int>(macroHeldVks);
             macroHeldVks.Clear();
-            for (int i = 0; i < rel.Count; i++)
+            for (int i = rel.Count - 1; i >= 0; i--)
             {
                 try { Native.KeyUp(rel[i]); } catch { }
             }
@@ -454,18 +484,64 @@ public partial class MainForm
         }
     }
 
-    void FireMacroComboOnceAsync(KeyMacroItem m)
+    static void AddTapTargets(HashSet<int> desired, KeyMacroItem tap)
     {
-        if (m == null || m.TargetVks == null || m.TargetVks.Count == 0) return;
-        if (Interlocked.CompareExchange(ref macroTapBusy, 1, 0) != 0) return;
-        int[] vks = new int[m.TargetVks.Count];
-        for (int i = 0; i < vks.Length; i++) vks[i] = KeyMacroItem.NormalizeTargetVk(m.TargetVks[i]);
-        ThreadPool.QueueUserWorkItem(delegate
+        foreach (int key in tap.TargetVks)
         {
-            try { Native.TapKeyCombo(vks); }
-            catch { }
-            finally { Interlocked.Exchange(ref macroTapBusy, 0); }
-        });
+            int vk = KeyMacroItem.NormalizeTargetVk(key);
+            if (vk > 0 && vk <= 255) desired.Add(vk);
+        }
+    }
+
+    static bool TapModifiersDown(int mods, bool ctrl, bool alt, bool shift)
+    {
+        return ((mods & 2) != 0 && ctrl) || ((mods & 1) != 0 && alt) || ((mods & 4) != 0 && shift);
+    }
+
+    void EnqueueMacroTap(KeyMacroItem m)
+    {
+        if (macroTapQueue.Count >= 16) return;
+        if (m.Mode == KeyMacroItem.ModeToggleRepeat)
+            foreach (var item in macroTapQueue) if (item.Key == m) return;
+        macroTapQueue.Enqueue(new KeyValuePair<KeyMacroItem,int>(m,Environment.TickCount));
+    }
+
+    void StartNextMacroTap()
+    {
+        if (currentTap != null || macroTapQueue.Count == 0) return;
+        if (isClosing || capturingKey || hotkeysOff || !macrosEnabled || (macrosGameOnly && !IsGameForegroundProcess()))
+        {
+            ReleaseAllActiveMacros("cancel-tap");
+            return;
+        }
+        while (macroTapQueue.Count > 0)
+        {
+            var request = macroTapQueue.Peek();
+            var m = request.Key;
+            int index = keyMacros.IndexOf(m);
+            if (!m.Enabled || index < 0 || macroConflicts.Contains(index)
+                || (m.Mode == KeyMacroItem.ModeToggleRepeat && !macroActive[index])
+                || unchecked(Environment.TickCount - request.Value) > 500)
+            {
+                macroTapQueue.Dequeue();
+                continue;
+            }
+            if (m.TriggerMod != 0 && TapModifiersDown(m.TriggerMod, Native.Down(0x11), Native.Down(0x12), Native.Down(0x10))) return;
+            if (macroTapTimer == null)
+            {
+                macroTapTimer = new System.Windows.Forms.Timer(uiComponents) { Interval = 25 };
+                macroTapTimer.Tick += delegate {
+                    macroTapTimer.Stop();
+                    currentTap = null;
+                    SyncMacroHeldKeys();
+                    StartNextMacroTap();
+                };
+            }
+            currentTap = macroTapQueue.Dequeue().Key;
+            SyncMacroHeldKeys();
+            macroTapTimer.Start();
+            return;
+        }
     }
 
     void TickKeyMacros()
@@ -553,6 +629,7 @@ public partial class MainForm
                 continue;
             }
 
+            if (currentTap != null && currentTap.ContainsTargetVk(m.TriggerVk)) continue;
             bool downNow = KeyMacroItem.MatchesTrigger(
                 m.TriggerVk, m.TriggerMod,
                 Native.Down(m.TriggerVk), ctrlDown, altDown, shiftDown,
@@ -577,13 +654,13 @@ public partial class MainForm
                     macroActive[i] = !macroActive[i];
                     macroLastRepeat[i] = now;
                     changed = true;
-                    if (macroActive[i]) FireMacroComboOnceAsync(m);
+                    if (macroActive[i]) EnqueueMacroTap(m);
                     if (toast != null)
                         toast.ShowText((macroActive[i] ? "连发中：" : "已停止连发：") + m.Name);
                 }
                 else
                 {
-                    FireMacroComboOnceAsync(m);
+                    EnqueueMacroTap(m);
                     if (toast != null)
                         toast.ShowText("已触发：" + m.Name + "（" + KeyMacroItem.FormatCombo(m.TargetVks) + "）");
                 }
@@ -599,11 +676,12 @@ public partial class MainForm
                 if ((now - macroLastRepeat[i]).TotalMilliseconds >= iv)
                 {
                     macroLastRepeat[i] = now;
-                    FireMacroComboOnceAsync(m);
+                    EnqueueMacroTap(m);
                 }
             }
         }
 
+        StartNextMacroTap();
         if (changed) RefreshMacroListUi();
     }
 
@@ -690,9 +768,8 @@ public partial class MainForm
             if (suppressMacroCheckEvent || e.Item == null) return;
             int idx = e.Item.Index;
             if (idx < 0 || idx >= keyMacros.Count) return;
-            if (e.Item.Checked && CardConflict(keyMacros[idx].TriggerVk, keyMacros[idx].TriggerMod, null).Length > 0)
+            if (e.Item.Checked && !CanEnableMacro(idx))
             {
-                toast.ShowText("触发键已用于复制卡片，请修改后再启用");
                 SafeBeginInvoke(RefreshMacroListUi); return;
             }
             keyMacros[idx].Enabled = e.Item.Checked;
@@ -749,10 +826,17 @@ public partial class MainForm
                 return;
             ReleaseAllActiveMacros("reset");
             keyMacros = KeyMacroItem.CreateDefaultMacros();
+            bool skipped = false;
+            for (int i = 0; i < keyMacros.Count; i++)
+                if (keyMacros[i].Enabled && MacroConflictAt(i).Length > 0)
+                {
+                    keyMacros[i].Enabled = false;
+                    skipped = true;
+                }
             EnsureMacroRuntimeArrays();
             SaveSettings();
             RefreshMacroListUi();
-            if (toast != null) toast.ShowText("已恢复默认自定义按键预设");
+            if (toast != null) toast.ShowText(skipped ? "已恢复默认预设，按键冲突的规则未启用" : "已恢复默认自定义按键预设");
         };
         pMacroPanel.Controls.Add(btnMacroReset);
 
@@ -861,7 +945,7 @@ public partial class MainForm
         for (int i = 0; i < keyMacros.Count; i++)
         {
             var m = keyMacros[i];
-            if (m == null || !m.Enabled || TriggerConflict(m.TriggerVk, m.TriggerMod, keyMacros, i, hkVk, hkMod).Length == 0) continue;
+            if (m == null || !m.Enabled || MacroConflictAt(i).Length == 0) continue;
             macroConflicts.Add(i);
             if (macroActive[i]) { macroActive[i] = false; release = true; }
         }
@@ -939,7 +1023,7 @@ public partial class MainForm
                 {
                     item.SubItems[4].BackColor = ThemePalette.DangerSoft;
                     item.SubItems[4].ForeColor = ThemePalette.Danger;
-                    item.ToolTipText += " · 已被" + TriggerConflict(m.TriggerVk, m.TriggerMod, keyMacros, i, hkVk, hkMod) + "占用";
+                    item.ToolTipText += " · 已被" + MacroConflictAt(i) + "占用";
                 }
                 else if (macroActive[i])
                 {
@@ -1007,6 +1091,7 @@ public partial class MainForm
         if (lvMacros == null || lvMacros.SelectedIndices.Count == 0) return;
         int idx = lvMacros.SelectedIndices[0];
         if (idx < 0 || idx >= keyMacros.Count) return;
+        if (!keyMacros[idx].Enabled && !CanEnableMacro(idx)) return;
         keyMacros[idx].Enabled = !keyMacros[idx].Enabled;
         if (!keyMacros[idx].Enabled && macroActive.Length > idx && macroActive[idx])
         {
@@ -1037,54 +1122,61 @@ public partial class MainForm
         int cvk = 0;
         bool got = false;
         capturingKey = true;
-        using (var f = new Form())
+        try
         {
-            f.Text = "添加目标按键";
-            f.FormBorderStyle = FormBorderStyle.FixedDialog;
-            f.StartPosition = FormStartPosition.CenterParent;
-            f.MinimizeBox = false;
-            f.MaximizeBox = false;
-            f.ShowInTaskbar = false;
-            f.KeyPreview = true;
-            f.ClientSize = new Size(380, 140);
-            f.BackColor = Color.White;
-
-            var lb = new Label();
-            lb.Text = "请按下要加入组合的目标按键\r\n（按 Esc 取消）";
-            lb.Font = TrackFont("Microsoft YaHei UI", 10f, FontStyle.Regular);
-            lb.TextAlign = ContentAlignment.MiddleCenter;
-            lb.SetBounds(16, 22, 348, 52);
-            f.Controls.Add(lb);
-
-            var lbWait = new Label();
-            lbWait.Text = "（等待按键…）";
-            lbWait.Font = TrackFont("Microsoft YaHei UI", 11.5f, FontStyle.Bold);
-            lbWait.ForeColor = Color.FromArgb(20, 80, 150);
-            lbWait.TextAlign = ContentAlignment.MiddleCenter;
-            lbWait.SetBounds(16, 82, 348, 30);
-            f.Controls.Add(lbWait);
-
-            f.KeyDown += delegate(object s, KeyEventArgs e)
+            SuspendCaptureBindings();
+            using (var f = new Form())
             {
-                int k = (int)e.KeyCode;
-                if (k == 0x5B || k == 0x5C) return;
-                if (k == 0x1B)
-                {
-                    f.DialogResult = DialogResult.Cancel;
-                    f.Close();
-                    return;
-                }
-                cvk = KeyMacroItem.NormalizeTargetVk(k);
-                got = true;
-                lbWait.Text = KeyMacroItem.FormatVkName(cvk);
-                f.DialogResult = DialogResult.OK;
-                f.Close();
-            };
+                f.AutoScaleMode = AutoScaleMode.None;
+                f.Text = "添加目标按键";
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.MinimizeBox = false;
+                f.MaximizeBox = false;
+                f.ShowInTaskbar = false;
+                f.KeyPreview = true;
+                f.ClientSize = new Size(380, 140);
+                f.BackColor = Color.White;
 
-            ThemeDialog(f);
-            f.ShowDialog(owner);
+                var lb = new Label();
+                lb.Text = "请按下要加入组合的目标按键\r\n（按 Esc 取消）";
+                lb.Font = TrackFont("Microsoft YaHei UI", 10f, FontStyle.Regular);
+                lb.TextAlign = ContentAlignment.MiddleCenter;
+                lb.SetBounds(16, 22, 348, 52);
+                f.Controls.Add(lb);
+
+                var lbWait = new Label();
+                lbWait.Text = "（等待按键…）";
+                lbWait.Font = TrackFont("Microsoft YaHei UI", 11.5f, FontStyle.Bold);
+                lbWait.ForeColor = Color.FromArgb(20, 80, 150);
+                lbWait.TextAlign = ContentAlignment.MiddleCenter;
+                lbWait.SetBounds(16, 82, 348, 30);
+                f.Controls.Add(lbWait);
+
+                f.KeyDown += delegate(object s, KeyEventArgs e)
+                {
+                    e.Handled = e.SuppressKeyPress = true;
+                    int k = (int)e.KeyCode;
+                    if (k == 0 || k == (int)Keys.ProcessKey) return;
+                    if (k == 0x5B || k == 0x5C) return;
+                    if (k == 0x1B)
+                    {
+                        f.DialogResult = DialogResult.Cancel;
+                        f.Close();
+                        return;
+                    }
+                    cvk = KeyMacroItem.NormalizeTargetVk(k);
+                    got = true;
+                    lbWait.Text = KeyMacroItem.FormatVkName(cvk);
+                    f.DialogResult = DialogResult.OK;
+                    f.Close();
+                };
+
+                ThemeDialog(f);
+                f.ShowDialog(owner);
+            }
         }
-        capturingKey = false;
+        finally { RestoreCaptureBindings(); }
         vk = cvk;
         return got;
     }
@@ -1158,7 +1250,7 @@ public partial class MainForm
             btnCapTrig.Click += delegate
             {
                 int nvk, nmod;
-                if (CaptureKey(out nvk, out nmod))
+                if (CaptureKey(out nvk, out nmod, f))
                 {
                     curTrigVk = nvk;
                     curTrigMod = nmod;
@@ -1325,8 +1417,7 @@ public partial class MainForm
             f.Controls.Add(conflict);
             Action showConflict = delegate
             {
-                string other = curTrigVk > 0 ? TriggerConflict(curTrigVk, curTrigMod, keyMacros, editing, hkVk, hkMod) : "";
-                if (other.Length == 0 && curTrigVk > 0) other = CardConflict(curTrigVk, curTrigMod, null);
+                string other = curTrigVk > 0 ? MacroBindingConflict(curTrigVk, curTrigMod, editing) : "";
                 conflict.Text = other.Length == 0 ? "" : "触发键已被" + other + "占用，请更换触发键。";
                 conflict.ForeColor = ThemePalette.Danger;
             };
@@ -1360,7 +1451,7 @@ public partial class MainForm
                 }
                 int md = cmbMode.SelectedIndex;
                 if (md < 0 || md > 2) md = KeyMacroItem.ModeToggleHold;
-                if (md == KeyMacroItem.ModeToggleHold && curTrigMod == 0 && curTargets.Contains(KeyMacroItem.NormalizeTargetVk(curTrigVk)))
+                if (md == KeyMacroItem.ModeToggleHold && curTargets.Contains(KeyMacroItem.NormalizeTargetVk(curTrigVk)))
                 {
                     MessageBox.Show(f, "触发键也在按住的组合中，可能无法再次按下它来停止。请更换触发键。", "触发键冲突", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;

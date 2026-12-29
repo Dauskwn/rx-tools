@@ -20,7 +20,11 @@ internal sealed class SettingsStore
 
     internal void Set(string key, object value)
     {
-        buffer.Append(key).Append('=').Append(value).Append("\r\n");
+        if (String.IsNullOrEmpty(key) || key.IndexOfAny(new[] { '=', '\r', '\n', '\0' }) >= 0)
+            throw new ArgumentException("无效的设置名称", "key");
+        string text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        // 部分列表格式使用其他控制字符分隔，不能整体清洗。
+        buffer.Append(key).Append('=').Append(text.Replace('\r',' ').Replace('\n',' ').Replace('\0',' ')).Append("\r\n");
     }
 
     internal bool Save(string path)

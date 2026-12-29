@@ -340,9 +340,10 @@ internal sealed class CustomEditor
             int i = list.SelectedIndex;
             if (i < 0 || i >= cardStore.Count) return;
             string nt, nb;
-            if (imageDialog.ShowCustomImageDialog(tTitle.Text.Trim(), cardStore[i].Body, out nt, out nb))
+            var original = cardStore[i];
+            if (imageDialog.ShowCustomImageDialog(tTitle.Text.Trim(), original.Body, out nt, out nb))
             {
-                if (!cardStore.Update(i, nt, nb)) { toast.ShowText(imageDialog.SaveFailureMessage(nb)); return; }
+                if (i >= cardStore.Count || cardStore[i] != original || !cardStore.Update(i, nt, nb)) { toast.ShowText(imageDialog.SaveFailureMessage(nb)); return; }
                 currentEditIdx = -1;
                 rebuildList();
                 list.SelectedIndex = i;

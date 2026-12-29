@@ -10,6 +10,7 @@ public partial class MainForm
 {
     // ---------- 配置持久化 ----------
     bool settingsReloadFailed = false;
+    bool initializingSettings = true, deferredSettingsSave;
     bool LoadSettings()
     {
         bool migratedTimerPreset = false;
@@ -20,6 +21,34 @@ public partial class MainForm
             catch (FileNotFoundException) { return false; }
             suppressSettingsSave = true;
             suppressTimerCtrl = true;
+            // 备份可能来自较早的版本。未出现的选项不能沿用还原前的热键和外观。
+            Array.Copy(HKDefVk, hkVk, HK_COUNT);
+            Array.Copy(HKDefMod, hkMod, HK_COUNT);
+            if (!initializingSettings)
+            {
+                ReleaseAllActiveMacros("reload");
+                ReleaseCardKeys();
+            }
+            keyMacros = KeyMacroItem.CreateDefaultMacros();
+            macrosEnabled = macrosGameOnly = true;
+            themeMode = 2;
+            autoUpdateOn = true;
+            navRailCollapsed = false;
+            chkPref.Clear();
+            chkPrefLoaded = false;
+            chkPrefAuthoritative = false;
+            crossImgToLoad = "";
+            if (!initializingSettings)
+            {
+                crossPresets = CrosshairPreset.CreateDefaultPresets();
+                new CrosshairPreset().ApplyScalarToOverlay(overlay);
+                overlay.CustomRgb = 0xff0088;
+                timerPresets = TimerChainPreset.CreateDefaultPresets();
+                activePresetIdx = 0;
+                timerNodes = timerPresets[0].Nodes.ConvertAll(n => n.Clone());
+                timerFontSize = 28; timerColorIdx = 0; timerAnchorIdx = 1; timerOffX = 0; timerOffY = 24;
+                timerAutoOffsetSec = 0;
+            }
             closeToTrayOn = false;
             startupKey = "";
             CardListMode = false;
@@ -85,10 +114,10 @@ public partial class MainForm
                     {
                         if (hi == 8) hasHotkey8 = true;
                         int nvk = hv / 16, nmod = hv % 16;
-                        if (nvk >= 8 && nvk <= 255 && !IsReservedHotkey(nvk, nmod))
+                        if (nvk >= 8 && nvk <= 255 && nmod <= 7 && !IsReservedHotkey(nvk, nmod))
                         {
                             hkVk[hi - 1] = nvk;
-                            hkMod[hi - 1] = nmod & 0x000F;
+                            hkMod[hi - 1] = nmod;
                         }
                     }
                     continue;
@@ -450,13 +479,14 @@ public partial class MainForm
     void SaveSettings()
     {
         if (suppressSettingsSave || settingsReloadFailed || string.IsNullOrEmpty(paths.Settings)) return;
+        if (initializingSettings) { deferredSettingsSave = true; return; }
         if (!TrySaveSettings() && toast != null && !IsDisposed && !Disposing)
             toast.ShowText("设置未保存。请检查文件权限和磁盘空间。");
     }
 
     bool TrySaveSettings()
     {
-        if (settingsReloadFailed || suppressSettingsSave || string.IsNullOrEmpty(paths.Settings)) return false;
+        if (initializingSettings || settingsReloadFailed || suppressSettingsSave || string.IsNullOrEmpty(paths.Settings)) return false;
         try
         {
             var ini = new SettingsStore();

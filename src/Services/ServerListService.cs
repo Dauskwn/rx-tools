@@ -68,7 +68,7 @@ internal static class ServerListService
     {
         var list = new List<string[]>();
         if (string.IsNullOrEmpty(raw)) return list;
-        string text = raw.Trim().TrimStart('\uFEFF');
+        string text = raw.Trim().TrimStart('\uFEFF').TrimStart();
         if (text.Length == 0) return list;
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

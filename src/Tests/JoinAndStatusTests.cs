@@ -106,6 +106,20 @@ public partial class MainForm
         var first = ServerStatusService.FetchServerStatusWithFallback(fetch, freq, out direct, out error, routes);
         var second = ServerStatusService.FetchServerStatusWithFallback(fetch, freq, out direct, out error, routes);
         chk("直连限流时只探测代理一次，失败后退避", first == null && second == null && count == 1 && !routes.CanProbe(now.AddSeconds(29)), "");
+        foreach (int offset in new int[] { -180, 180, -2 })
+        {
+            var timed = ServerStatusService.FetchServerStatusWithFallback(delegate(string url)
+            {
+                string data = fetch("mock");
+                return url == ServerStatusService.SERVER_STATUS_API_URL
+                    ? "{\"fetched_at\":" + (DateTimeOffset.UtcNow.ToUnixTimeSeconds() + offset) + "," + data.Substring(1)
+                    : data;
+            }, freq, out direct, out error);
+            chk("代理时间差 " + offset + " 秒的线路选择",timed != null && direct == (offset != -2)
+                && timed["127.0.0.1:1"].Fresh(freq),"");
+        }
+        chk("服务器 JSON 可带 BOM 与前导换行",
+            ServerListService.ParseRemoteServersText("\uFEFF\r\n[{\"addr\":\"127.0.0.1:27015\"}]").Count == 1,"");
     }
 
     static void TestLastRound(Action<string, bool, string> chk, string tmpDir)
@@ -214,6 +228,17 @@ public partial class MainForm
             try
             {
                 mf.SwitchNavPage("join");
+                int mainLayouts = 0;
+                LayoutEventHandler trackLayout = delegate { mainLayouts++; };
+                mf.Layout += trackLayout;
+                mf.WindowState = FormWindowState.Minimized;
+                mainLayouts = 0;
+                mf.PerformLayout();
+                bool heldLayout = mainLayouts == 0;
+                mf.WindowState = FormWindowState.Normal;
+                mf.PerformLayout();
+                mf.Layout -= trackLayout;
+                chk("最小化时保留工作区布局，恢复后允许正常排版", heldLayout && mainLayouts > 0, "");
                 int oldSecond = mf.hkVk[1];
                 mf.hkVk[1] = mf.hkVk[0];
                 chk("旧配置重复键仅首项生效，保留组合和宏不能重复绑定", !mf.DuplicateBinding(1) && mf.DuplicateBinding(2)
@@ -381,6 +406,25 @@ public partial class MainForm
                 chk("勾选后恢复启动按钮", mf.btnAuto.Enabled && mf.BuildTargets(3, true), "");
                 mf.hotkeysOff = true;
                 mf.UpdateHotkeyLabels(); mf.UpdateStatusPills();
+                int oldJoinKey = mf.hkVk[1], oldJoinMod = mf.hkMod[1];
+                mf.hkVk[1] = (int)Keys.F6;
+                mf.hkMod[1] = 0;
+                mf.bulletins = Bulletin.Parse(@"[{""id"":""conflict"",""revision"":""1"",""level"":""important"",
+                    ""title"":""冲突测试"",""body"":""请修改热键"",""edition"":""all"",""condition"":""join-f6""}]");
+                mf.RenderBulletins();
+                bool f6Notice = mf.highlighted != null && mf.statusPillBar.Find("news").Text == "公告 1";
+                mf.hkMod[1] = 2;
+                mf.RenderBulletins();
+                bool clearedNotice = mf.highlighted == null;
+                mf.hkMod[1] = 0;
+                mf.bulletinFlags.Add("read:conflict.1");
+                mf.RenderBulletins();
+                bool acknowledged = mf.highlighted == null && mf.statusPillBar.Find("news").Text == "公告";
+                mf.bulletins[0].Key = "conflict.2";
+                mf.RenderBulletins();
+                chk("F6 公告改键消失、确认后不打扰、修订后重现",f6Notice && clearedNotice && acknowledged && mf.highlighted != null,"");
+                mf.hkVk[1] = oldJoinKey; mf.hkMod[1] = oldJoinMod;
+                mf.bulletinFlags.Clear(); mf.bulletins.Clear(); mf.RenderBulletins();
                 bool pausedLabels = !mf.btnAuto.Text.Contains(mf.KeyName(2)) && !mf.btnCross.Text.Contains(mf.KeyName(4))
                     && !mf.btnTimerVis.Text.Contains(mf.KeyName(7)) && mf.statusPillBar.Find("hk").Text.Contains("暂停");
                 mf.hotkeysOff = false;

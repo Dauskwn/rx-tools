@@ -197,6 +197,15 @@ public partial class MainForm
     static void TestCustomImages(Action<string, bool, string> chk, string tmpDir)
     {
         TestCardBatchAndPack(chk, tmpDir);
+        var tiffPaths = new AppPaths(Path.Combine(tmpDir,"card-tiff"));
+        using (var tiff = new Bitmap(4,4))
+        using (var encoded = new MemoryStream())
+        {
+            tiff.Save(encoded, System.Drawing.Imaging.ImageFormat.Tiff);
+            string converted = new ImageStore(tiffPaths).SaveImageBytesToStore(encoded.ToArray(),"test.tiff");
+            byte[] pngBytes = File.ReadAllBytes(tiffPaths.ResolveLocalImagePath(converted));
+            chk("本地 TIFF 图片转成真实 PNG", converted.EndsWith(".png") && pngBytes[0]==137 && pngBytes[1]==80,"");
+        }
         var viewportPaths = new AppPaths(Path.Combine(tmpDir, "card-viewport"));
         Directory.CreateDirectory(viewportPaths.Root);
         var records = new StringBuilder();
@@ -282,7 +291,7 @@ public partial class MainForm
             "{\"ok\":true,\"url\":\"https://rx-tools.pages.dev/img/c0a3361240cd8b4baa163ae6.gif\",\"dedup\":false,\"size\":20949,\"ipUsedBytes\":20949,\"ipQuotaBytes\":104857600}",
             out cfUsed1, out cfQuota1, out cfDedup1, out cfErr1);
         string cfUrl2 = ImageHostingService.ParseCfImageUploadResult(
-            "{\"ok\":true,\"url\":\"https:\\/\\/rx-tools.pages.dev\\/img\\/a1.gif\",\"dedup\":true,\"ipUsedBytes\":5242880,\"ipQuotaBytes\":104857600}",
+            "{\"ok\":true,\"url\":\"https:\\/\\/rx-tools.pages.dev\\/img\\/a10000000000000000000000.gif\",\"dedup\":true,\"ipUsedBytes\":5242880,\"ipQuotaBytes\":104857600}",
             out cfUsed2, out cfQuota2, out cfDedup2, out cfErr2);
         string cfUrl3 = ImageHostingService.ParseCfImageUploadResult(
             "{\"ok\":false,\"error\":\"当前 IP 存储配额已满（上限 100 MB）\"}",
@@ -293,11 +302,16 @@ public partial class MainForm
             ImageHostingService.PICUI_GUEST_MAX_BYTES == 2 * 1024 * 1024
             && ImageHostingService.CF_IMG_MAX_BYTES == 10 * 1024 * 1024
             && cfUrl1 == "https://rx-tools.pages.dev/img/c0a3361240cd8b4baa163ae6.gif" && !cfDedup1 && cfUsed1 == 20949 && cfQuota1 == 104857600 && cfErr1 == ""
-            && cfUrl2 == "https://rx-tools.pages.dev/img/a1.gif" && cfDedup2 && cfUsed2 == 5242880 && cfErr2 == ""
+            && cfUrl2 == "https://rx-tools.pages.dev/img/a10000000000000000000000.gif" && cfDedup2 && cfUsed2 == 5242880 && cfErr2 == ""
             && cfUrl3 == "" && cfErr3.IndexOf("上限 100 MB") >= 0
             && cfUrl4 == "" && cfErr4.Length > 0,
             string.Format("u1={0} u2={1} e3={2}", cfUrl1, cfUrl2, cfErr3));
 
+        chk("RX 上传拒绝非本站直链及明文协议",
+            ImageHostingService.ParseCfImageUploadResult(
+                "{\"ok\":true,\"url\":\"https://example.invalid/img/aa0000000000000000000000.gif\"}",
+                out cfUsed4,out cfQuota4,out cfDedup4,out cfErr4)=="" &&
+            !ImageService.IsSafeRemoteImageUrl("http://rx-tools.pages.dev/img/aa0000000000000000000000.gif"),"");
         // ---- 15. 图片字节头 GIF 判定、智能存储推荐与短域名提取 ----
         bool gif89 = ImageService.IsGifBytes(new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61 });
         bool gif87 = ImageService.IsGifBytes(new byte[] { 0x47, 0x49, 0x46, 0x38, 0x37, 0x61 });
@@ -314,7 +328,7 @@ public partial class MainForm
             string.Format("rec={0},{1} host={2}", recStatic, recGif, hostShort));
 
         // ---- 16. CF R2 删除凭证编码提取与删除接口响应解析 ----
-        string tokUrl = CustomBody.BuildUrlImageBody("https://rx-tools.pages.dev/img/abc123.gif", "ee0c626b21d9633e9816228eaabb877e");
+        string tokUrl = CustomBody.BuildUrlImageBody("https://rx-tools.pages.dev/img/abc123000000000000000000.gif", "ee0c626b21d9633e9816228eaabb877e");
         int tkKind;
         string tkUrlParsed;
         bool tkIsImg = CustomBody.ParseCustomBody(tokUrl, out tkKind, out tkUrlParsed);
@@ -327,7 +341,7 @@ public partial class MainForm
         bool upDedup;
         string upErr;
         string upParsedUrl = ImageHostingService.ParseCfImageUploadResult(
-            "{\"ok\":true,\"url\":\"https://rx-tools.pages.dev/img/abc123.gif\",\"dedup\":false,\"delToken\":\"ee0c626b21d9633e9816228eaabb877e\",\"ipUsedBytes\":5000,\"ipQuotaBytes\":104857600}",
+            "{\"ok\":true,\"url\":\"https://rx-tools.pages.dev/img/abc123000000000000000000.gif\",\"dedup\":false,\"delToken\":\"ee0c626b21d9633e9816228eaabb877e\",\"ipUsedBytes\":5000,\"ipQuotaBytes\":104857600}",
             out upTok, out upUsed, out upQuota, out upDedup, out upErr);
 
         long delRef1, delUsed1, delQuota1, delRef2, delUsed2, delQuota2, delRef3, delUsed3, delQuota3;
@@ -344,10 +358,10 @@ public partial class MainForm
             out delRef3, out delUsed3, out delQuota3, out delAlr3, out delErr3);
 
         chk("CF R2 删除凭证编码提取与删除接口响应解析",
-            tkIsImg && tkKind == 2 && tkUrlParsed == "https://rx-tools.pages.dev/img/abc123.gif"
+            tkIsImg && tkKind == 2 && tkUrlParsed == "https://rx-tools.pages.dev/img/abc123000000000000000000.gif"
             && tkVal == "ee0c626b21d9633e9816228eaabb877e"
             && tkEmptyVal == "" && tkPlainVal == ""
-            && upParsedUrl == "https://rx-tools.pages.dev/img/abc123.gif" && upTok == "ee0c626b21d9633e9816228eaabb877e"
+            && upParsedUrl == "https://rx-tools.pages.dev/img/abc123000000000000000000.gif" && upTok == "ee0c626b21d9633e9816228eaabb877e"
             && delOk1 && !delAlr1 && delRef1 == 20972 && delUsed1 == 20949 && delQuota1 == 104857600 && delErr1 == ""
             && delOk2 && delAlr2 && delRef2 == 0 && delErr2 == ""
             && !delOk3 && delErr3.IndexOf("凭证无效") >= 0,
@@ -357,7 +371,7 @@ public partial class MainForm
             out delRef3, out delUsed3, out delQuota3, out delAlr3, out delErr3), "");
         bool quotaPending;
         chk("额度待核对仍保留上传凭证", ImageHostingService.ParseCfImageUploadResult(
-            "{\"ok\":true,\"url\":\"https://example.invalid/a.gif\",\"delToken\":\"abc\",\"quotaPending\":true}",
+            "{\"ok\":true,\"url\":\"https://rx-tools.pages.dev/img/aa0000000000000000000000.gif\",\"delToken\":\"abc\",\"quotaPending\":true}",
             out upTok, out upUsed, out upQuota, out upDedup, out quotaPending, out upErr) != ""
             && quotaPending && upTok == "abc", upErr);
         chk("已删但额度待核对不是原图不存在", ImageHostingService.ParseCfImageDeleteResult(

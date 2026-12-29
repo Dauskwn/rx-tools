@@ -69,6 +69,21 @@ public partial class MainForm
         "改善小窗口下的导航和卡片布局，加快设置页和关于页首次打开速度~" +
         "修复切出游戏或关闭热键后，按键宏可能仍按住目标键的问题";
 
+    const string Common208 =
+        "新增消息公告，可查看服务器按键变动提醒，点「我知道了」后同一条不再重复提醒~" +
+        "美化管理用黄色标出待启用的包，用红色标出待禁用的包，应用前更容易核对~" +
+        "减少挤服助手从任务栏还原时的卡顿和画面撕裂~" +
+        "改善连续识屏时对短暂加载进度条的识别，降低重复连接的可能~" +
+        "自定义按键与滤镜快捷键冲突时会提示，避免两个功能一起触发~" +
+        "修复长按热键时可能连续触发的问题~" +
+        "倒计时有多条事件同时触发时，预告和当前提醒都能看到完整列表";
+
+    const string Admin208 =
+        "指令表从 122 条扩充到 238 条，按用途分组，常用反向指令紧跟在对应指令后~" +
+        "指令备注补充聊天别名和未测试提示，移除开发者专属指令~" +
+        "修正 19 条 SCP 聊天刷新指令的大小写，解决部分角色刷不出来的问题~" +
+        "Alt+K 支持用全角 ＠ 选人，韩文昵称更容易搜到，复制时保留原名";
+
     const string Timer207Changes =
         "自动倒计时支持分别编辑常规 17 分钟和 5K 18 分钟时间链，实战提醒跟随服务器模式切换~" +
         "倒计时悬浮窗可拖动定位，自动倒计时可显示服务器和剩余局数~" +
@@ -91,6 +106,7 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.8|2026-12-29|" + Common208,
         "1.9.7|2026-12-20|" + Timer207Changes,
         "1.9.6|2026-12-18|" + Filter206Changes,
         "1.9.5|2026-12-16|" + FeedbackDiagFix205Changes,
@@ -1465,7 +1481,8 @@ public partial class MainForm
 
     void StartSelfUpdate()
     {
-        string u = updLatestUrl;
+        // 确认框有自己的消息循环，开始前固定同一份清单。
+        string u = updLatestUrl, sha = updLatestSha, targetVersion = updLatestVersion;
         if (!IsAllowedUpdateUrl(u))
         {
             if (IsHttpUrl(u))
@@ -1493,7 +1510,6 @@ public partial class MainForm
         SetUpdState("正在下载新版本…", Color.FromArgb(60, 90, 140));
         if (btnUpdOpen != null) btnUpdOpen.Enabled = false;
 
-        string sha = updLatestSha;
         string updExe = exePath + ".upd";
         int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
 
@@ -1513,7 +1529,7 @@ public partial class MainForm
                 }, true))
                     throw new Exception("程序文件校验不一致（可能下载不完整）");
                 string exeReason;
-                if (!ValidateUpdateExecutable(updExe, updLatestVersion, out exeReason))
+                if (!ValidateUpdateExecutable(updExe, targetVersion, out exeReason))
                     throw new Exception("程序包校验未通过：" + exeReason);
             }
             catch (Exception ex) { err = ex.Message; }
@@ -1566,7 +1582,8 @@ public partial class MainForm
                     psi.Arguments = "--after-update " + pid + (Program.IsDev ? " --dev" : "");
                     psi.WorkingDirectory = dir;
                     psi.UseShellExecute = false;
-                    using (var launched = System.Diagnostics.Process.Start(psi)) { }
+                    using (var launched = System.Diagnostics.Process.Start(psi))
+                        if (launched == null) throw new InvalidOperationException("未创建更新进程");
                 }
                 catch (Exception ex2)
                 {
@@ -1600,6 +1617,7 @@ public partial class MainForm
             if (manual) SetUpdState("更新地址必须以 https:// 开头（或为本机回环调试端口），请检查 settings.ini", Color.FromArgb(184, 88, 44));
             return;
         }
+        FetchBulletins();
         updBusy = true;
         if (manual)
         {

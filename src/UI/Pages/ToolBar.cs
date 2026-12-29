@@ -145,6 +145,11 @@ public partial class MainForm
         });
         statusPillBar.Pills.Add(new StatusPillBar.Pill
         {
+            Key = "news", Text = "公告", DotColor = ThemePalette.TextMuted, RightAlign = true,
+            Tooltip = "查看消息公告与兼容性提醒", OnClick = OpenBulletins
+        });
+        statusPillBar.Pills.Add(new StatusPillBar.Pill
+        {
             Key = "theme", Text = "护眼浅色", DotColor = ThemePalette.Accent, RightAlign = true,
             Tooltip = "左键切换浅色 / 深色，右键选择主题或跟随系统",
             OnClick = delegate { themeMode = IsDark ? 2 : 1; ApplyTheme(); SyncSettingsPageUi(); SaveSettings(); },

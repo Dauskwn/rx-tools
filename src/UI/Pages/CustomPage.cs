@@ -257,6 +257,11 @@ internal sealed class CustomPage
             bool absent = false, pending = false;
             try { ok = ImageHostingService.DeleteCfImageRemote(url, delToken, out refunded, out used, out quota, out absent, out pending, out err); }
             catch (Exception ex) { err = ex.GetType().Name; }
+            if (ok)
+            {
+                imageStore.ForgetDeleteToken(url);
+                try { File.Delete(paths.GetRemoteCachePath(url)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
             hostForm.SafeBeginInvoke(delegate
             {
                 if (page.IsDisposed) return;
@@ -274,8 +279,6 @@ internal sealed class CustomPage
                     return;
                 }
                 if (!RemoveCustomEntryAt(index)) { toast.ShowText(status + "，本地卡片未能删除"); return; }
-                imageStore.ForgetDeleteToken(url);
-                try { File.Delete(paths.GetRemoteCachePath(url)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 refresh();
                 hostForm.UpdateNavBadges();
                 toast.ShowText(!absent && !pending && refunded > 0 && quota > 0
@@ -667,6 +670,7 @@ internal sealed class CustomPage
             bool isImg = CustomBody.ParseCustomBody(rawBody, out kind, out imgSrc);
 
             var card = new CustomPhraseCard();
+            card.Disposed += delegate { hover.SetToolTip(card, null); };
             card.Starred = entry.Starred;
             card.ToggleStar += delegate
             {
@@ -830,9 +834,10 @@ internal sealed class CustomPage
                         mToUrl.Click += delegate
                         {
                             string nt, nb;
-                            if (imageDialog.ShowCustomImageDialog(cardStore[idx].Title, cardStore[idx].Body, "", true, out nt, out nb))
+                            if (idx >= cardStore.Count || cardStore[idx] != entry) return;
+                            if (imageDialog.ShowCustomImageDialog(entry.Title, entry.Body, "", true, out nt, out nb))
                             {
-                                if (!cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
+                                if (idx >= cardStore.Count || cardStore[idx] != entry || !cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
                                 rebuildCards();
                                 hostForm.UpdateNavBadges();
                                 showPreviewForBody(nb);
@@ -860,9 +865,10 @@ internal sealed class CustomPage
                     mEditImg.Click += delegate
                     {
                         string nt, nb;
-                        if (imageDialog.ShowCustomImageDialog(cardStore[idx].Title, cardStore[idx].Body, out nt, out nb))
+                        if (idx >= cardStore.Count || cardStore[idx] != entry) return;
+                        if (imageDialog.ShowCustomImageDialog(entry.Title, entry.Body, out nt, out nb))
                         {
-                            if (!cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
+                            if (idx >= cardStore.Count || cardStore[idx] != entry || !cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
                             rebuildCards();
                             hostForm.UpdateNavBadges();
                             if (toast != null) toast.ShowText("已保存：" + nt);
@@ -906,9 +912,10 @@ internal sealed class CustomPage
                     mEditImg.Click += delegate
                     {
                         string nt, nb;
-                        if (imageDialog.ShowCustomImageDialog(cardStore[idx].Title, cardStore[idx].Body, out nt, out nb))
+                        if (idx >= cardStore.Count || cardStore[idx] != entry) return;
+                        if (imageDialog.ShowCustomImageDialog(entry.Title, entry.Body, out nt, out nb))
                         {
-                            if (!cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
+                            if (idx >= cardStore.Count || cardStore[idx] != entry || !cardStore.Update(idx, nt, nb)) { ImageSaveFailed(nb); return; }
                             rebuildCards();
                             hostForm.UpdateNavBadges();
                             if (toast != null) toast.ShowText("已保存：" + nt);

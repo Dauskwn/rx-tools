@@ -81,7 +81,7 @@ internal static class ServerStatusService
             {
                 string raw = httpGet(url);
                 watch.Stop();
-                var parsed = ParseServerStatusJson(raw, nowTicks, direct, watch.ElapsedMilliseconds);
+                var parsed = ParseServerStatusJson(raw, nowTicks, direct, watch.ElapsedMilliseconds, true);
                 if (parsed == null || parsed.Count == 0) throw new FormatException("invalid status json");
                 usedFallback = direct;
                 if (!direct) routes.ProxyOk();
@@ -97,7 +97,8 @@ internal static class ServerStatusService
         return null;
     }
 
-    internal static Dictionary<string, ServerRoundState> ParseServerStatusJson(string json, long nowTicks, bool direct = false, long requestMs = 0)
+    internal static Dictionary<string, ServerRoundState> ParseServerStatusJson(string json, long nowTicks, bool direct = false, long requestMs = 0,
+        bool checkProxyTime = false)
     {
         if (string.IsNullOrEmpty(json)) return null;
         Dictionary<string, object> root;
@@ -115,6 +116,10 @@ internal static class ServerStatusService
         bool stale = string.Equals(MiniJson.JsonDictStr(root, "stale"), "true", StringComparison.OrdinalIgnoreCase);
         int ttl = MiniJson.JsonDictInt(root, "server_status_ttl", 90);
         long utc = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        int validFor = ttl > 0 ? Math.Min(90, ttl) : 90;
+        // 代理时间落在未来或整份快照已过期时交给原有直连退避流程，不延长缓存寿命。
+        if (checkProxyTime && !direct && fetchedAt > 0 && (fetchedAt > utc + 5 || utc - fetchedAt > validFor))
+            throw new FormatException("proxy timestamp outside validity window");
         long cacheAge = fetchedAt > 0 ? Math.Max(0L, utc - fetchedAt) : (stale ? 91L : 0L);
         // 只补直连响应中可信的整秒延迟。代理的 fetched_at 已经包含传输时间。
         if (direct && !stale && fetchedAt <= 0 && topSrvTime > 0)
@@ -137,7 +142,7 @@ internal static class ServerStatusService
             st.ServerTime = topSrvTime;
             st.IsCachedFallback = stale;
             st.CacheAgeSec = cacheAge;
-            st.ValidForSec = ttl > 0 ? Math.Min(90, ttl) : 90;
+            st.ValidForSec = validFor;
             st.UpdatedAt = MiniJson.JsonDictLong(item, "updated_at", topSrvTime);
             st.ReceivedTicks = nowTicks;
             st.Direct = direct;

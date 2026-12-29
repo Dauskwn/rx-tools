@@ -188,11 +188,17 @@ public partial class MainForm
 
     bool hotkeysGameOnly;
 
+    bool IsFilterBinding(int vk, int mod)
+    {
+        return vk > 0 && Array.IndexOf(filterKeys, vk * 16 + mod) >= 0;
+    }
+
     string BindingConflict(int id, int vk, int mod)
     {
         if (IsReservedHotkey(vk, mod)) return "Ctrl+F10 已用于热键总开关";
         for (int i = 0; i < HK_COUNT; i++)
             if (i + 1 != id && hkVk[i] == vk && hkMod[i] == mod) return "与「" + HKFunc[i] + "」重复";
+        if (id > 0 && IsFilterBinding(vk, mod)) return "与画面滤镜快捷键重复";
         string macro = TriggerConflict(vk, mod, keyMacros, -1, new int[0], new int[0]);
         if (macro.Length == 0) macro = CardConflict(vk, mod, null);
         return macro.Length == 0 ? "" : "与" + macro + "重复";
@@ -269,6 +275,8 @@ public partial class MainForm
         }
     }
 
+    static uint HotkeyRegistrationMods(int mods) { return (uint)mods | 0x4000u; } // MOD_NOREPEAT
+
     int RegisterToggleHotkey()
     {
         try { if (hkRegistered[HK_TOGGLE_ID]) Native.UnregisterHotKey(Handle, HK_TOGGLE_ID); } catch { }
@@ -276,7 +284,7 @@ public partial class MainForm
         if (!IsHandleCreated || isClosing) return 0;
         try
         {
-            hkRegistered[HK_TOGGLE_ID] = Native.RegisterHotKey(Handle, HK_TOGGLE_ID, (uint)HK_TOGGLE_MOD, (uint)HK_TOGGLE_VK);
+            hkRegistered[HK_TOGGLE_ID] = Native.RegisterHotKey(Handle, HK_TOGGLE_ID, HotkeyRegistrationMods(HK_TOGGLE_MOD), (uint)HK_TOGGLE_VK);
         }
         catch { hkRegistered[HK_TOGGLE_ID] = false; }
         return hkRegistered[HK_TOGGLE_ID] ? 0 : 1;
@@ -289,7 +297,7 @@ public partial class MainForm
         for (int id = 1; id < HK_OFFSET_DOWN; id++)
         {
             if (hkRegistered[id] || DuplicateBinding(id)) continue;
-            try { hkRegistered[id] = Native.RegisterHotKey(Handle, id, (uint)hkMod[id - 1], (uint)hkVk[id - 1]); }
+            try { hkRegistered[id] = Native.RegisterHotKey(Handle, id, HotkeyRegistrationMods(hkMod[id - 1]), (uint)hkVk[id - 1]); }
             catch { hkRegistered[id] = false; }
             if (!hkRegistered[id]) fail++;
         }
@@ -315,6 +323,7 @@ public partial class MainForm
 
     internal void SyncHotkeysAfterEdit()
     {
+        RenderBulletins();
         RefreshMacroListUi();
         if (hotkeysOff)
         {
@@ -388,6 +397,21 @@ public partial class MainForm
         catch { }
     }
 
+    void SuspendCaptureBindings()
+    {
+        ReleaseAllActiveMacros("capture");
+        ReleaseHotkeys();
+        if (hkRegistered[HK_TOGGLE_ID] && Native.UnregisterHotKey(Handle, HK_TOGGLE_ID))
+            hkRegistered[HK_TOGGLE_ID] = false;
+    }
+
+    void RestoreCaptureBindings()
+    {
+        for (int hi = 0; hi < HK_COUNT; hi++) prevHkDown[hi] = true;
+        capturingKey = false;
+        if (!isClosing && !IsDisposed) SyncHotkeysAfterEdit();
+    }
+
     bool CaptureKey(out int vk, out int mod, Form owner = null, string target = null, bool card = false, bool paste = false)
     {
         int cvk = 0, cmod = 0;
@@ -395,9 +419,7 @@ public partial class MainForm
         capturingKey = true;
         try
         {
-        ReleaseHotkeys();
-        if (hkRegistered[HK_TOGGLE_ID] && Native.UnregisterHotKey(Handle, HK_TOGGLE_ID))
-            hkRegistered[HK_TOGGLE_ID] = false;
+        SuspendCaptureBindings();
         using (var f = new Form())
         {
             f.Text = target == null ? "录制按键" : "录制按键 · " + target;
@@ -430,7 +452,7 @@ public partial class MainForm
 
             Action<int, Keys> accept = delegate(int k, Keys modifiers)
             {
-                if (k == 0 || Native.Down(0x5B) || Native.Down(0x5C)) return;
+                if (k == 0 || k == (int)Keys.ProcessKey || Native.Down(0x5B) || Native.Down(0x5C)) return;
                 if (k == 0x10 || k == 0x11 || k == 0x12 || k == 0x5B || k == 0x5C || k == 0xA0 || k == 0xA1 || k == 0xA2 || k == 0xA3 || k == 0xA4 || k == 0xA5)
                     return;
                 if (k == 0x1B)
@@ -483,9 +505,7 @@ public partial class MainForm
         }
         finally
         {
-            for (int hi = 0; hi < HK_COUNT; hi++) prevHkDown[hi] = true;
-            capturingKey = false;
-            SyncHotkeysAfterEdit();
+            RestoreCaptureBindings();
         }
         vk = cvk;
         mod = cmod;
@@ -493,7 +513,7 @@ public partial class MainForm
         return got;
     }
 
-    void ShowHotkeyDialog()
+    void ShowHotkeyDialog(int focusId = 0)
     {
         using (var f = new Form())
         {
@@ -542,7 +562,7 @@ public partial class MainForm
             Action refill = delegate
             {
                 displayed = state();
-                int selected = lv.SelectedIndices.Count == 0 ? -1 : lv.SelectedIndices[0];
+                int selected = lv.SelectedIndices.Count == 0 ? focusId - 1 : lv.SelectedIndices[0];
                 lbTitle.Text = (hotkeysOff ? "热键已暂停" : "热键已启用") + "    ·    暂停 / 恢复：" + ToggleKeyName()
                     + (hkRegistered[HK_TOGGLE_ID] ? "（已注册）" : "（未注册，请用设置页按钮）") + "    ·    双击修改，自动保存";
                 defaultHint = (hotkeysGameOnly ? "普通热键仅在游戏前台轮询，不占用系统组合键。暂停 / 恢复仍为全局热键。" :

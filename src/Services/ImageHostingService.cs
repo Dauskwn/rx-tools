@@ -41,8 +41,7 @@ internal static class ImageHostingService
             url = MiniJson.JsonField(trimmed, "url");
         url = (url ?? "").Replace("\\/", "/").Trim();
 
-        if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        if (!ImageService.IsSafeRemoteImageUrl(url))
         {
             errorMsg = "未从图床响应中找到有效直链";
             return "";
@@ -319,8 +318,7 @@ internal static class ImageHostingService
         }
 
         string url = MiniJson.JsonField(trimmed, "url").Replace("\\/", "/").Trim();
-        if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        if (!ImageStore.IsValidRxImageUrl(url))
         {
             errorMsg = "未从 RX 图床响应中找到有效直链";
             return "";

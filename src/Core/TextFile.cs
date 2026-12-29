@@ -48,7 +48,6 @@ internal static class TextFile
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
 
-            bool replace = File.Exists(path);
             string candidate = Path.Combine(dir, Path.GetRandomFileName());
             using (var stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
@@ -56,8 +55,22 @@ internal static class TextFile
                 write(stream);
                 if (stream.CanWrite) stream.Flush(true);
             }
-            if (replace) File.Replace(tmp, path, null);
-            else File.Move(tmp, path);
+            // 仅重试提交，不重复执行写入委托。
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(path)) File.Replace(tmp, path, null);
+                    else File.Move(tmp, path);
+                    break;
+                }
+                catch (IOException ex)
+                {
+                    int code = ex.HResult & 0xffff;
+                    if (attempt >= 2 || (code != 32 && code != 33)) throw;
+                    System.Threading.Thread.Sleep(20 * (attempt + 1));
+                }
+            }
             tmp = null;
             return true;
         }

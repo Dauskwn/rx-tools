@@ -823,8 +823,8 @@ public partial class MainForm
             btnTimerPause.Enabled = !timerAutoSync && countdown.Running;
             btnTimerPause.Text = (countdown.Paused ? "▶ 继续" : "⏸ 暂停") + ActionKey(8);
         }
-        if (nTimerMin != null) nTimerMin.Enabled = !timerAutoSync;
-        if (nTimerSec != null) nTimerSec.Enabled = !timerAutoSync;
+        if (nTimerMin != null) nTimerMin.Enabled = !timerAutoSync && !countdown.Running;
+        if (nTimerSec != null) nTimerSec.Enabled = !timerAutoSync && !countdown.Running;
         if (quickMinutes != null) quickMinutes.Enabled = !countdown.Running;
         if (btnTimerVis != null)
         {

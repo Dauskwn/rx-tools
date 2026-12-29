@@ -43,6 +43,7 @@ internal sealed class SourceTexture
 
     internal static SourceTexture Read(Stream stream,ref int budget)
     {
+        if (stream.Length<63) throw new InvalidDataException();
         using (var r = new BinaryReader(stream,System.Text.Encoding.UTF8,true))
         {
             if (r.ReadUInt32()!=0x00465456 || r.ReadUInt32()!=7) throw new InvalidDataException();
@@ -52,17 +53,20 @@ internal sealed class SourceTexture
             int format=r.ReadInt32(), mips=r.ReadByte(), low=r.ReadInt32(), lw=r.ReadByte(), lh=r.ReadByte();
             if (w<1 || h<1 || w>16384 || h>16384 || (flags&0x4000)!=0 || frames<1 || mips<1 || mips>16 ||
                 (minor>=2 && r.ReadUInt16()>1)) throw new InvalidDataException();
-            if (lw>0 && lh>0) start+=Bytes(lw,lh,low);
+            if (minor<3 && lw>0 && lh>0) start+=Bytes(lw,lh,low);
             if (minor>=3)
             {
+                if (stream.Length<80) throw new InvalidDataException();
+                start=-1;
                 stream.Position=68; uint count=r.ReadUInt32();
-                if (count>64) throw new InvalidDataException();
+                if (count>64 || 80L+8L*count>stream.Length) throw new InvalidDataException();
                 stream.Position=80;
                 for (int i=0;i<count;i++)
                 {
                     uint tag=r.ReadUInt32(), offset=r.ReadUInt32();
                     if (tag==0x30) start=offset;
                 }
+                if (start<80L+8L*count) throw new InvalidDataException();
             }
             int level=0;
             while (level+1<mips && (Math.Max(w,h)>>level)>768) level++;

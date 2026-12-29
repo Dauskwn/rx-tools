@@ -162,6 +162,11 @@ public partial class MainForm
 
         var nStd = dePresets[1].Nodes;
         int tc; int tf; string tl;
+        var due = TimerChainPreset.FindNextUpcomingNode(nStd, 700);
+        TimerChainPreset.EvaluateTimeline(nStd, 690, 0, out tc, out tf, out tl);
+        chk("同时触发的两条提醒在预告和当前标注中均可见",due != null && due.LabelText.Contains("事件②")
+            && due.LabelText.Contains("刷支援") && tl.Contains("事件②") && tl.Contains("刷支援")
+            && nStd.TrueForAll(n => !n.LabelText.Contains(" · ")), tl);
         TimerChainPreset.EvaluateTimeline(nStd, 930, 0, out tc, out tf, out tl);
         chk("时间链 15:30 轻收开门标注", tc == 0 && tf == 0 && tl == "15:00 轻收开门", "");
         TimerChainPreset.EvaluateTimeline(nStd, 920, 0, out tc, out tf, out tl);

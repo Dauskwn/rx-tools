@@ -438,10 +438,6 @@ internal static class GameFilter
     {
         return fg!=IntPtr.Zero && src!=IntPtr.Zero && scale!=IntPtr.Zero && (fg==src || fg==scale);
     }
-    static bool IsGame(string name)
-    {
-        return name=="gmod" || name=="gmod_win64" || name=="gmod_x64";
-    }
     static int ForegroundPid(out bool magpie)
     {
         magpie=false;
@@ -468,7 +464,7 @@ internal static class GameFilter
         try
         {
             using(var p=Process.GetProcessById(pid))
-                if(IsGame(p.ProcessName.ToLowerInvariant())) return pid;
+                if(Native.IsGmodProcess(p.ProcessName)) return pid;
         }
         catch { }
         magpie=false;

@@ -23,6 +23,7 @@ internal static class ServerQueryService
 
     static IPEndPoint ResolveEndPoint(string host, int port, int timeoutMs)
     {
+        if (port < 1 || port > 65535) return null;
         IPAddress ip;
         if (IPAddress.TryParse(host, out ip))
             return new IPEndPoint(ip, port);

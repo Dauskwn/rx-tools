@@ -1389,6 +1389,8 @@ public class StatusPillBar : Control
             p.Bounds = new Rectangle(xRight, py, pw, ph);
             xRight -= 6;
         }
+        foreach (var pill in Pills)
+            if (!pill.RightAlign && pill.Bounds.Right > xRight) pill.Bounds = Rectangle.Empty;
     }
 
     protected override void OnPaint(PaintEventArgs e)

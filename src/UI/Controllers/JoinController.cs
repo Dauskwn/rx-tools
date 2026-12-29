@@ -93,12 +93,13 @@ public partial class MainForm
     }
 
     // 统一权威停止入口：确保任何原因停止时都还原输入法、还原剪贴板、复位全部状态
+    readonly object pasteGate = new object();
     void StopActiveJoin(string toastMsg, string logReason)
     {
         bool wasTyping = joinSession.Typing;
         joinSession.Stop();
 
-        if (wasTyping)
+        if (wasTyping) lock (pasteGate)
         {
             if (savedLayout != IntPtr.Zero || savedTempLayout != IntPtr.Zero)
             {
@@ -704,10 +705,28 @@ public partial class MainForm
 
     void TriggerOcrCheckAsync(bool probeProgress = false)
     {
-        if (Interlocked.CompareExchange(ref ocrBusy, 1, 0) != 0) return;
-        joinSession.TapOcrAt = DateTime.Now;
         int generation = joinSession.Generation;
         long attempt = joinSession.AttemptTicks;
+        if (Interlocked.CompareExchange(ref ocrBusy, 1, 0) != 0)
+        {
+            // 上一轮 OCR 仍在运行时，独立抓取短暂进度条，不共享识别引擎。
+            if (probeProgress) Task.Run(delegate
+            {
+                try
+                {
+                    if (!OcrService.ProbeConnectProgress(attempt)) return;
+                    long observed = System.Diagnostics.Stopwatch.GetTimestamp();
+                    SafeBeginInvoke(delegate
+                    {
+                        if (joinSession.Generation == generation && joinSession.AttemptTicks == attempt)
+                            joinSession.ObserveDialog("clear", observed);
+                    });
+                }
+                catch (Exception ex) { Native.LogWarn("JoinProgress", ex); }
+            });
+            return;
+        }
+        joinSession.TapOcrAt = DateTime.Now;
         Task.Run(delegate
         {
             string scene = "fail";
@@ -898,7 +917,7 @@ public partial class MainForm
                     IntPtr game = Native.GetForegroundWindow();
                     int generation = joinSession.Generation;
                     string fgOld = Native.ForegroundProcess();
-                    if (Array.IndexOf(GameProcs, fgOld) >= 0 && game == Native.GetForegroundWindow() && Interlocked.CompareExchange(ref pasteBusy, 1, 0) == 0)
+                    if (Native.IsGmodProcess(fgOld) && game == Native.GetForegroundWindow() && Interlocked.CompareExchange(ref pasteBusy, 1, 0) == 0)
                     {
                         lastEnter = DateTime.Now;
                         sent++;
@@ -916,7 +935,7 @@ public partial class MainForm
                 IntPtr game = Native.GetForegroundWindow();
                 int generation = joinSession.Generation;
                 string fg = Native.ForegroundProcess();
-                if (Array.IndexOf(GameProcs, fg) >= 0 && game == Native.GetForegroundWindow())
+                if (Native.IsGmodProcess(fg) && game == Native.GetForegroundWindow())
                 {
                     string addr2 = joinSession.PeekTarget();
                     if (addr2.Length > 0)
@@ -935,11 +954,15 @@ public partial class MainForm
                                     bool queued=false;
                                     try
                                     {
-                                        if (!joinSession.CanSend(generation, game, Native.GetForegroundWindow()) || Native.GetClipboardSequenceNumber() != sequence) return;
-                                        Native.PressCtrlV();
-                                        Thread.Sleep(24);
-                                        if (!joinSession.CanSend(generation, game, Native.GetForegroundWindow()) || Native.GetClipboardSequenceNumber()!=sequence) return;
-                                        Native.PressEnter();
+                                        // Stop 先使会话失效，再等按键完成后恢复剪贴板与输入法。
+                                        lock (pasteGate)
+                                        {
+                                            if (!joinSession.CanSend(generation, game, Native.GetForegroundWindow()) || Native.GetClipboardSequenceNumber() != sequence) return;
+                                            Native.PressCtrlV();
+                                            Thread.Sleep(24);
+                                            if (!joinSession.CanSend(generation, game, Native.GetForegroundWindow()) || Native.GetClipboardSequenceNumber()!=sequence) return;
+                                            Native.PressEnter();
+                                        }
                                         // 由下一次 UI Tick 提交轮询位置，取消或更换目标后丢弃旧结果。
                                         Action commit=new Action(delegate
                                         {

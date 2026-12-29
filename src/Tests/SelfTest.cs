@@ -81,6 +81,7 @@ public partial class MainForm
         {
             Directory.CreateDirectory(tmpDir);
             TestGeneral(chk);
+            TestSettingsLifecycle(chk, tmpDir);
             TestDownloadAndRuntime(chk, tmpDir);
             TestTimerAndHotkeys(chk);
             TestUpdate(chk, tmpDir);

@@ -494,7 +494,8 @@ internal sealed partial class AddonLibrary
         internal readonly List<string> Notes = new List<string>();
         internal long Bytes;
         internal int Count;
-        internal void Copy(string name, Stream source, long length, string stage)
+        int nestedIndex;
+        internal void Copy(string name, Stream source, long length, string stage, string nestedGroup="")
         {
             if (++Count > 10000) throw new IOException("单包文件过多。");
             name = name.Replace('\\','/');
@@ -519,7 +520,7 @@ internal sealed partial class AddonLibrary
             else Report.Materials++;
             if (parts.Length-pos-1>MaxDepth) throw new IOException("资源文件夹层级过深。请检查美化包目录。");
             if (length < 0 || length > MaxFile || (Bytes += length) > MaxPack) throw new IOException("超过单文件 512 MB、单包 2 GB 的限制。");
-            string key = String.Join("/",parts,0,pos), id;
+            string key = nestedGroup + String.Join("/",parts,0,pos), id;
             if (!Groups.TryGetValue(key,out id))
             {
                 if (Groups.Count >= 32) throw new IOException("美化组件过多。");
@@ -544,7 +545,7 @@ internal sealed partial class AddonLibrary
             }
         }
 
-        internal void Zip(Stream input,string stage,bool nested)
+        internal void Zip(Stream input,string stage,bool nested,string nestedGroup="")
         {
             using (var zip = new ZipArchive(input,ZipArchiveMode.Read,true,System.Text.Encoding.Default))
             {
@@ -561,10 +562,12 @@ internal sealed partial class AddonLibrary
                             {
                                 var buf = new byte[65536]; int n;
                                 while ((n=stream.Read(buf,0,buf.Length))>0) { if (temp.Length+n>entry.Length) throw new InvalidDataException(); temp.Write(buf,0,n); }
-                                temp.Position=0; Zip(temp,stage,true);
+                                if (temp.Length!=entry.Length) throw new InvalidDataException("内层压缩包不完整。");
+                                temp.Position=0;
+                                Zip(temp,stage,true,"#"+ (++nestedIndex) +"/" + Path.GetFileNameWithoutExtension(entry.Name) + "/");
                             }
                         }
-                        else Copy(entry.FullName,stream,entry.Length,stage);
+                        else Copy(entry.FullName,stream,entry.Length,stage,nestedGroup);
                     }
                 }
             }
@@ -687,7 +690,7 @@ internal sealed partial class AddonLibrary
                     InstallReplacement(replace,dir,String.Join("\r\n\r\n",batch.Notes),workshop==null?null:workshop.Metadata);
                     return 1;
                 }
-                string label = batch.Groups.Count == 1 || pair.Key.Length == 0 ? title : title + " · " + Path.GetFileName(pair.Key);
+                string label = batch.Groups.Count == 1 || pair.Key.Length == 0 ? title : title + " · " + Path.GetFileName(pair.Key.TrimEnd('/'));
                 SaveImported(candidate,label,batch.Notes,workshop==null?null:workshop.Metadata);
                 known.Add(candidate);
                 imported++;

@@ -102,8 +102,8 @@ public partial class MainForm
             protected override void OnBackColorChanged(EventArgs e)
             {
                 base.OnBackColorChanged(e);
-                if (CheckBoxes) foreach (ListViewItem row in Items)
-                    if (row.SubItems.Count>1 && row.SubItems[1].Text=="待启用") HighlightPending(row.SubItems[1]);
+                foreach (ListViewItem row in Items)
+                    if (row.SubItems.Count>1 && IsPending(row.SubItems[1].Text)) HighlightPending(row.SubItems[1]);
             }
 
             internal event Action<Pack> MoveRow;
@@ -225,7 +225,7 @@ public partial class MainForm
             owner.Deactivate+=delegate { library.ClearRowTip(); selection.ClearRowTip(); };
             divider.MouseDown+=delegate(object s,MouseEventArgs e) { if (e.Button==MouseButtons.Left) divider.Capture=true; };
             divider.MouseMove+=delegate(object s,MouseEventArgs e) {
-                if (divider.Capture && e.Button==MouseButtons.Left) { ratio=(float)(divider.Left+e.X-16)/Math.Max(1,host.Width-44); Layout(); }
+                if (divider.Capture && e.Button==MouseButtons.Left) { ratio=(float)(divider.Left+e.X-16)/Math.Max(1,host.Width-44); Layout(false); }
             };
             divider.MouseUp+=delegate { divider.Capture=false; };
             divider.Paint+=delegate(object s,PaintEventArgs e) { using (var pen=new Pen(ThemePalette.Border,2)) e.Graphics.DrawLine(pen,5,6,5,divider.Height-6); };
@@ -357,7 +357,7 @@ public partial class MainForm
             Layout(); Reload(null,null);
         }
 
-        void Layout()
+        void Layout(bool sync=true)
         {
             int w=Math.Max(680,host.ClientSize.Width),h=Math.Max(340,host.ClientSize.Height);
             compact=w<794;
@@ -387,7 +387,7 @@ public partial class MainForm
             details.SetBounds(298,h-90,64,30); actions.SetBounds(368,h-90,76,30); totals.SetBounds(454,h-90,w-470,30);
             status.SetBounds(16,h-50,w-228,40); undo.SetBounds(w-202,h-46,74,32); apply.SetBounds(w-122,h-46,106,32);
             totals.TextAlign=ContentAlignment.MiddleRight;
-            Sync();
+            if (sync) Sync();
         }
 
         static string SizeOf(long bytes)
@@ -512,20 +512,36 @@ public partial class MainForm
             finally { if (left) library.EndUpdate(); if (right) selection.EndUpdate(); rendering=false; }
         }
 
+        static bool IsPending(string state)
+        {
+            return state=="待启用" || state=="待禁用";
+        }
+
         static void HighlightPending(ListViewItem.ListViewSubItem cell)
         {
-            cell.BackColor=ThemePalette.HitHighlight;
-            cell.ForeColor=ThemePalette.HitHighlightFg;
+            bool enable=cell.Text=="待启用";
+            cell.BackColor=enable ? ThemePalette.HitHighlight : ThemePalette.DangerSoft;
+            cell.ForeColor=enable ? ThemePalette.HitHighlightFg :
+                (MainForm.IsDark ? Color.FromArgb(255,190,190) : Color.FromArgb(153,27,27));
+        }
+
+        static void SetPackState(ListViewItem.ListViewSubItem cell,string state)
+        {
+            if (cell.Text==state) return;
+            bool wasPending=IsPending(cell.Text);
+            cell.Text=state;
+            if (IsPending(state)) HighlightPending(cell);
+            else if (wasPending) { cell.BackColor=Color.Empty; cell.ForeColor=Color.Empty; }
         }
 
         void RefreshStates()
         {
-            if (draft==null) return;
+            if (draft==null) { Sync(); return; }
             foreach (ListViewItem item in library.Items)
             {
                 var p=(Pack)item.Tag;
                 string state=LibraryState(p);
-                if (item.SubItems[1].Text!=state) item.SubItems[1].Text=state;
+                SetPackState(item.SubItems[1],state);
             }
             foreach (ListViewItem item in selection.Items)
             {
@@ -534,16 +550,11 @@ public partial class MainForm
                 bool enabledNow=draft.Enabled.Contains(p.Id);
                 string state=p.Dir==null?"缺失":enabledNow && clashes.Length!=0?"冲突 "+clashes.Length:
                     enabledNow!=p.Active?(enabledNow?"待启用":"待禁用"):p.Active?"已启用":"已禁用";
-                var cell=item.SubItems[1];
-                if (cell.Text!=state)
-                {
-                    if (cell.Text=="待启用") { cell.BackColor=Color.Empty; cell.ForeColor=Color.Empty; }
-                    cell.Text=state;
-                    if (state=="待启用") HighlightPending(cell);
-                }
+                SetPackState(item.SubItems[1],state);
                 string tip=p.MissingId!=null?"原包已移出美化库。可从回收区恢复，或右键移出旧编号并重新加入新包。":
                     p.Summary+(clashes.Length>0?"\r\n冲突："+String.Join("、",clashes):"");
                 if (state=="待启用") tip="已勾选，尚未启用。请点击右下角的「应用更改」使其生效。\r\n"+tip;
+                if (state=="待禁用") tip="已取消勾选，当前仍在启用。请点击右下角的「应用更改」使其生效。\r\n"+tip;
                 if (item.ToolTipText!=tip) item.ToolTipText=tip;
             }
             int available=inBin ? rows.Count : rows.Count-draft.Items.Count(managed.ContainsKey);

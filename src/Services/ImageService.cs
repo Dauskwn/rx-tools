@@ -132,7 +132,7 @@ internal static class ImageService
 
     internal static bool IsSafeRemoteImageUrl(string url)
     {
-        if (string.IsNullOrEmpty(url)) return false;
+        if (string.IsNullOrEmpty(url) || url.IndexOfAny(new[] { '\r', '\n' }) >= 0) return false;
         Uri uri;
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out uri)) return false;
         if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
@@ -188,8 +188,8 @@ internal static class ImageService
                     currentUrl = nextUri.AbsoluteUri;
                     continue;
                 }
-                if (resp.ContentLength > 8 * 1024 * 1024)
-                    throw new Exception("图片体积超过 8 MB 限制");
+                if (resp.ContentLength > ImageHostingService.CF_IMG_MAX_BYTES)
+                    throw new Exception("图片体积超过 10 MB 限制");
 
                 using (var st = resp.GetResponseStream())
                 using (var ms = new MemoryStream())
@@ -201,7 +201,7 @@ internal static class ImageService
                     while ((n = st.Read(buf, 0, buf.Length)) > 0)
                     {
                         total += n;
-                        if (total > 8 * 1024 * 1024) throw new Exception("图片体积超过 8 MB 限制");
+                        if (total > ImageHostingService.CF_IMG_MAX_BYTES) throw new Exception("图片体积超过 10 MB 限制");
                         ms.Write(buf, 0, n);
                     }
                     byte[] raw = ms.ToArray();

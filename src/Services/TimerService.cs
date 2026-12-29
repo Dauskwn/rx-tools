@@ -46,6 +46,7 @@ internal sealed class TimerService
         int clamped = Math.Max(0, Math.Min(tot, targetSec));
         if (clamped == RemainingSeconds) return false;
         RemainingSeconds = clamped;
+        if (clamped == 0) { Stop(); return true; }
         if (Running)
         {
             if (!Paused)
@@ -68,6 +69,7 @@ internal sealed class TimerService
         if (!Paused)
         {
             double remMs = Math.Max(0.0, (endAt - now).TotalMilliseconds);
+            if (remMs == 0) { RemainingSeconds = 0; Stop(); return; }
             pausedRemainMs = remMs;
             pausedElapsedMs = Math.Max(0L, (long)(now - StartedAt).TotalMilliseconds);
             RemainingSeconds = Math.Max(0, (int)Math.Ceiling(remMs / 1000.0));

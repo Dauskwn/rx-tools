@@ -19,6 +19,12 @@ using Windows.Storage.Streams;
 
 public static class Native
 {
+    internal static bool IsGmodProcess(string name)
+    {
+        return string.Equals(name, "gmod", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "gmod_win64", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "gmod_x64", StringComparison.OrdinalIgnoreCase);
+    }
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] static extern void keybd_event(byte b, byte s, uint f, UIntPtr e);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -421,6 +427,16 @@ public static class Native
         return found;
     }
 
+    [DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
+
+    [ThreadStatic] static IntPtr lastForeground;
+    [ThreadStatic] static uint lastForegroundPid;
+    [ThreadStatic] static int lastForegroundTick;
+    [ThreadStatic] static string lastForegroundName;
+
     public static string ForegroundProcess()
     {
         IntPtr fg = GetForegroundWindow();
@@ -428,6 +444,33 @@ public static class Native
         uint pid;
         GetWindowThreadProcessId(fg, out pid);
         if (pid == 0) return "";
+        // 每次都核对前台窗口及进程，只短暂复用同一窗口的文件名。
+        int now = Environment.TickCount;
+        if (fg == lastForeground && pid == lastForegroundPid && unchecked((uint)(now-lastForegroundTick)) < 200)
+            return lastForegroundName;
+        string name = ProcessImageName(pid);
+        lastForeground = fg;
+        lastForegroundPid = pid;
+        lastForegroundTick = now;
+        lastForegroundName = name;
+        return name;
+    }
+
+    static string ProcessImageName(uint pid)
+    {
+        IntPtr process = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (process != IntPtr.Zero)
+        {
+            try
+            {
+                int size = 1024;
+                var path = new StringBuilder(size);
+                if (QueryFullProcessImageName(process, 0, path, ref size))
+                    return Path.GetFileNameWithoutExtension(path.ToString());
+            }
+            catch (ArgumentException) { /* 路径无法解析时沿用进程名查询 */ }
+            finally { CloseHandle(process); }
+        }
         try
         {
             using (var proc = System.Diagnostics.Process.GetProcessById((int)pid))
@@ -436,6 +479,12 @@ public static class Native
             }
         }
         catch { return ""; }
+    }
+
+    internal static bool IsEditionMainTitle(string title)
+    {
+        return System.Text.RegularExpressions.Regex.IsMatch(title ?? "",
+            @"\ARX 工具箱 V[0-9]+\.[0-9]+\.[0-9]+" + AppInfo.APP_EDITION_SUFFIX + @"\z");
     }
 
     public static bool ActivateExistingInstance()
@@ -457,36 +506,20 @@ public static class Native
                 {
                     if (!activated && p.Id != selfPid)
                     {
-                        IntPtr targetHwnd = p.MainWindowHandle;
-                        if (targetHwnd == IntPtr.Zero)
+                        // 托盘状态下可见窗口可能只是准星或倒计时。
+                        int targetPid = p.Id;
+                        IntPtr targetHwnd = IntPtr.Zero;
+                        EnumWindows(delegate(IntPtr h, IntPtr l)
                         {
-                            int targetPid = p.Id;
-                            IntPtr visibleTitleMatch = IntPtr.Zero;
-                            IntPtr visibleAny = IntPtr.Zero;
-                            IntPtr hiddenTitleMatch = IntPtr.Zero;
-                            EnumWindows(delegate(IntPtr h, IntPtr l)
-                            {
-                                uint wpid;
-                                GetWindowThreadProcessId(h, out wpid);
-                                if ((int)wpid != targetPid) return true;
-                                var titleSb = new StringBuilder(128);
-                                GetWindowTextW(h, titleSb, titleSb.Capacity);
-                                string wt = titleSb.ToString();
-                                bool isMainTitle = wt.StartsWith("RX 工具箱", StringComparison.Ordinal);
-                                if (IsWindowVisible(h))
-                                {
-                                    if (isMainTitle && visibleTitleMatch == IntPtr.Zero) visibleTitleMatch = h;
-                                    if (visibleAny == IntPtr.Zero) visibleAny = h;
-                                }
-                                else if (isMainTitle && hiddenTitleMatch == IntPtr.Zero)
-                                {
-                                    hiddenTitleMatch = h;
-                                }
-                                return true;
-                            }, IntPtr.Zero);
-                            targetHwnd = visibleTitleMatch != IntPtr.Zero ? visibleTitleMatch
-                                : (visibleAny != IntPtr.Zero ? visibleAny : hiddenTitleMatch);
-                        }
+                            uint wpid;
+                            GetWindowThreadProcessId(h, out wpid);
+                            if ((int)wpid != targetPid) return true;
+                            var title = new StringBuilder(128);
+                            GetWindowTextW(h, title, title.Capacity);
+                            if (!IsEditionMainTitle(title.ToString())) return true;
+                            targetHwnd = h;
+                            return false;
+                        }, IntPtr.Zero);
                         if (targetHwnd != IntPtr.Zero)
                         {
                             PostMessage(targetHwnd, (uint)WM_RX_WAKE, IntPtr.Zero, IntPtr.Zero);

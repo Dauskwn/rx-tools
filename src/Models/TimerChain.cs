@@ -191,6 +191,7 @@ public class TimerChainPreset
         outLabel = "";
         if (nodes == null || nodes.Count == 0) return;
 
+        int labelStart = -1;
         var sorted = new List<TimerChainNode>(nodes);
         sorted.Sort(TimerChainNode.CompareNodes);
         for (int i = 0; i < sorted.Count; i++)
@@ -202,7 +203,11 @@ public class TimerChainPreset
             if (n.FlashMode > 0)
                 outFlashMode = n.FlashMode;
             if (!string.IsNullOrEmpty(n.LabelText))
-                outLabel = n.LabelText;
+            {
+                int start = n.EffectiveStartSec();
+                outLabel = start == labelStart ? CombineLabels(outLabel, n.LabelText) : n.LabelText;
+                labelStart = start;
+            }
         }
     }
 
@@ -222,8 +227,19 @@ public class TimerChainPreset
                 bestStart = st;
                 best = n;
             }
+            else if (st == bestStart && best != null)
+            {
+                if (best.LabelText == n.LabelText) continue;
+                best = best.Clone();
+                best.LabelText = CombineLabels(best.LabelText, n.LabelText);
+            }
         }
         return best;
+    }
+
+    static string CombineLabels(string first, string second)
+    {
+        return first == second ? first : first + " · " + second;
     }
 
     static string ToB64(string s)
