@@ -104,6 +104,9 @@ public class BufferedListView : ListView
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        // GDI 增强缩放时原生列表的离屏缓冲会让 GDI+ 图形与 GDI 文字错行。
+        // 以实际窗口为准，普通缩放仍保留双缓冲。
+        DoubleBuffered = !Native.UsesGdiScaling(Handle);
         Native.ApplyDarkScrollBar(Handle, MainForm.IsDark);
         try
         {

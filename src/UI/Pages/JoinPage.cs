@@ -21,39 +21,6 @@ public partial class MainForm
     {
         internal Action<string> StarClick;
         internal Func<string, bool> IsPinned;
-        ListViewItem hoverRow;
-
-        // 原生热跟踪可能只重画行背景。跨行后让自绘子项补齐勾选框、星标和人数徽标。
-        void ChangeHoverRow(ListViewItem next)
-        {
-            if (hoverRow == next) return;
-            ListViewItem previous = hoverRow;
-            hoverRow = next;
-            RedrawHoverRow(previous);
-            RedrawHoverRow(next);
-        }
-
-        void RedrawHoverRow(ListViewItem row)
-        {
-            if (row == null || row.ListView != this || !IsHandleCreated) return;
-            Rectangle bounds = row.Bounds;
-            if (bounds.Height > 0 && bounds.IntersectsWith(ClientRectangle))
-                Invalidate(new Rectangle(0, bounds.Top, ClientSize.Width, bounds.Height));
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (IsHandleCreated)
-                ChangeHoverRow(ClientRectangle.Contains(e.Location) ? GetItemAt(e.X, e.Y) : null);
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            ChangeHoverRow(null);
-        }
-
         Rectangle StarBounds(Rectangle cell)
         {
             int offset = CheckBoxes ? 24 : 5;
@@ -115,7 +82,7 @@ public partial class MainForm
                         }
                         row.Focused = true;
                         row.Checked = !row.Checked;
-                        RedrawHoverRow(row);
+                        if (row.ListView == this) Invalidate(row.Bounds);
                     }
                     return;
                 }

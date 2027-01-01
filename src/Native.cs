@@ -790,6 +790,13 @@ public static class Native
     [DllImport("user32.dll")] internal static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool IsValidDpiAwarenessContext(IntPtr context);
     internal static readonly IntPtr GdiScaled = new IntPtr(-5);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
+    internal static bool UsesGdiScaling(IntPtr hwnd)
+    {
+        try { return AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd), GdiScaled); }
+        catch (EntryPointNotFoundException) { return false; }
+    }
     internal static bool SupportsGdiScaling()
     {
         try { return IsValidDpiAwarenessContext(GdiScaled); }
