@@ -21,6 +21,38 @@ public partial class MainForm
     {
         internal Action<string> StarClick;
         internal Func<string, bool> IsPinned;
+        ListViewItem hoverRow;
+
+        // 原生热跟踪可能只重画行背景。跨行后让自绘子项补齐勾选框、星标和人数徽标。
+        void ChangeHoverRow(ListViewItem next)
+        {
+            if (hoverRow == next) return;
+            ListViewItem previous = hoverRow;
+            hoverRow = next;
+            RedrawHoverRow(previous);
+            RedrawHoverRow(next);
+        }
+
+        void RedrawHoverRow(ListViewItem row)
+        {
+            if (row == null || row.ListView != this || !IsHandleCreated) return;
+            Rectangle bounds = row.Bounds;
+            if (bounds.Height > 0 && bounds.IntersectsWith(ClientRectangle))
+                Invalidate(new Rectangle(0, bounds.Top, ClientSize.Width, bounds.Height));
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (IsHandleCreated)
+                ChangeHoverRow(ClientRectangle.Contains(e.Location) ? GetItemAt(e.X, e.Y) : null);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            ChangeHoverRow(null);
+        }
 
         Rectangle StarBounds(Rectangle cell)
         {
@@ -65,6 +97,26 @@ public partial class MainForm
                 if (hit.Item != null && StarBounds(hit.Item.Bounds).Contains(pt))
                 {
                     if (m.Msg == 0x201) StarClick((string)hit.Item.Tag);
+                    return;
+                }
+                // 自绘框与原生 StateImage 的命中范围不同。普通左键只走一次切换，
+                // 避免系统再切换选中项，或双击时把第一次勾选撤销。
+                if (CheckBoxes && hit.Item != null && ModifierKeys == Keys.None)
+                {
+                    if (m.Msg == 0x201)
+                    {
+                        ListViewItem row = hit.Item;
+                        Focus();
+                        if (row.ListView != this) return;
+                        if (!row.Selected || SelectedIndices.Count != 1)
+                        {
+                            SelectedItems.Clear();
+                            row.Selected = true;
+                        }
+                        row.Focused = true;
+                        row.Checked = !row.Checked;
+                        RedrawHoverRow(row);
+                    }
                     return;
                 }
             }
@@ -615,13 +667,6 @@ public partial class MainForm
                 it.Selected = true;
                 it.Focused = true;
             }
-        };
-        lvSrv.MouseDown += delegate(object sender, MouseEventArgs e)
-        {
-            if (!lvSrv.CheckBoxes || e.Button != MouseButtons.Left || e.Clicks != 1 || ModifierKeys != Keys.None) return;
-            var hit = lvSrv.HitTest(e.Location);
-            if (hit.Item != null && (hit.Location & ListViewHitTestLocations.StateImage) == 0)
-                hit.Item.Checked = !hit.Item.Checked;
         };
         lvSrv.DoubleClick += delegate { if (!lvSrv.CheckBoxes) EditSelectedFav(); };
         lvSrv.KeyDown += delegate(object snd, KeyEventArgs e)

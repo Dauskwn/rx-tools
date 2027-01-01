@@ -106,6 +106,7 @@ public partial class MainForm
     // 格式：版本|日期|第一条~第二条~…（用 ~ 分行）
     static readonly string[] CHANGELOG = new string[]
     {
+        "1.9.9|2027-01-01|修复挤服助手中勾选框、星标偶尔消失的问题。点击勾选框或服务器行均可切换勾选，双击只切换一次。",
         "1.9.8|2026-12-29|" + Common208,
         "1.9.7|2026-12-20|" + Timer207Changes,
         "1.9.6|2026-12-18|" + Filter206Changes,
