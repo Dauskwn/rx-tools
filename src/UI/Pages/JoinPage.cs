@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -21,6 +22,56 @@ public partial class MainForm
     {
         internal Action<string> StarClick;
         internal Func<string, bool> IsPinned;
+
+        // 增强缩放下原生列表双缓冲会错行，直接绘制又会露出擦除后的空白帧。
+        // 在同一个内存 DC 画完客户区再提交，表头仍由独立的原生子窗口绘制。
+        BufferedGraphicsContext scaledBuffer;
+        bool paintingList;
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (!DoubleBuffered) scaledBuffer = new BufferedGraphicsContext();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (scaledBuffer != null)
+            {
+                scaledBuffer.Dispose();
+                scaledBuffer = null;
+            }
+            base.OnHandleDestroyed(e);
+        }
+
+        void PaintScaledList()
+        {
+            IntPtr hwnd = Handle;
+            Native.PAINTSTRUCT ps;
+            IntPtr dc = Native.BeginPaint(hwnd, out ps);
+            try
+            {
+                if (dc == IntPtr.Zero || ps.rcPaint.R <= ps.rcPaint.L || ps.rcPaint.B <= ps.rcPaint.T) return;
+                Rectangle area = ClientRectangle;
+                if (area.Width <= 0 || area.Height <= 0) return;
+                if (scaledBuffer.MaximumBuffer.Width < area.Width || scaledBuffer.MaximumBuffer.Height < area.Height)
+                    scaledBuffer.MaximumBuffer = new Size(area.Width + 1, area.Height + 1);
+                using (BufferedGraphics frame = scaledBuffer.Allocate(dc, area))
+                {
+                    frame.Graphics.Clear(BackColor);
+                    IntPtr memory = frame.Graphics.GetHdc();
+                    try
+                    {
+                        const int WM_PRINTCLIENT = 0x0318, PRF_CLIENT = 4;
+                        Message print = Message.Create(hwnd, WM_PRINTCLIENT, memory, (IntPtr)PRF_CLIENT);
+                        base.WndProc(ref print);
+                    }
+                    finally { frame.Graphics.ReleaseHdc(memory); }
+                    frame.Render(dc);
+                }
+            }
+            finally { Native.EndPaint(hwnd, ref ps); }
+        }
         Rectangle StarBounds(Rectangle cell)
         {
             int offset = CheckBoxes ? 24 : 5;
@@ -56,6 +107,29 @@ public partial class MainForm
 
         protected override void WndProc(ref Message m)
         {
+            if (scaledBuffer != null && m.Msg == 0x0014) { m.Result = (IntPtr)1; return; } // WM_ERASEBKGND
+            // 原生热跟踪在鼠标消息内直接画单元格，绕过 WM_PAINT 的缓冲。
+            // 本列表没有悬停样式，跳过正常绘制以外的直绘，保留提示、点击和嵌套的正常重绘。
+            const int ReflectNotify = 0x204E, CustomDraw = -12, SkipDefault = 4;
+            if (!paintingList && m.Msg == ReflectNotify && m.LParam != IntPtr.Zero
+                && Marshal.ReadInt32(m.LParam, 2 * IntPtr.Size) == CustomDraw)
+            {
+                m.Result = (IntPtr)SkipDefault;
+                return;
+            }
+            const int PaintMessage = 0x000F, PrintClient = 0x0318;
+            if (m.Msg == PaintMessage || m.Msg == PrintClient)
+            {
+                bool previous = paintingList;
+                paintingList = true;
+                try
+                {
+                    if (scaledBuffer != null && m.Msg == PaintMessage && m.WParam == IntPtr.Zero) PaintScaledList();
+                    else base.WndProc(ref m);
+                }
+                finally { paintingList = previous; }
+                return;
+            }
             if (m.Msg == 0x201 || m.Msg == 0x203)
             {
                 int xy = (int)m.LParam;
